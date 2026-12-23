@@ -55,7 +55,8 @@ export const Clip = memo(function Clip({ layer, height, radius, onPress, onDrop 
     >
       {pictures ? <FilmStrip layer={layer} height={height} /> : null}
       {layer.type === 'audio' ? <WaveformStrip layer={layer} height={height} /> : null}
-      <MarkerDots layer={layer} />
+      {/* Yellow, because the accent gets lost on the blue of a sound clip. */}
+      <MarkerDots layer={layer} color="#FFD23F" size={5} />
     </ClipBar>
   );
 });

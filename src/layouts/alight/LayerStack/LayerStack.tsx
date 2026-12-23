@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { scheduleOnUI } from 'react-native-worklets';
 
@@ -7,7 +7,7 @@ import { layerStack, trackOf } from '@/engine/selectors';
 import type { Composition, ID, Layer, Track } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { usePlayback } from '@/media/PlaybackProvider';
-import { tokens, Txt, useTheme } from '@/ui';
+import { useTheme } from '@/ui';
 import { type TimelineRowSpec, TimelineSurface, TimeRuler, useRowWindow, useTimeline } from '@/ui/timeline';
 import { RowContext } from '@/ui/timeline/context';
 import { scrollIntoView } from '@/ui/timeline/layout';
@@ -32,7 +32,7 @@ const NOTHING: ID[] = [];
  * in the middle. While `focus` is set, that layer's row stands alone under the
  * ruler and a panel covers the rest.
  */
-export const LayerStack = memo(function LayerStack({ focus }: { focus: ID | null }) {
+export const LayerStack = memo(function LayerStack({ focus, bottomInset }: { focus: ID | null; bottomInset: number }) {
   const theme = useTheme();
   const comp = useActiveComp();
   const { duration } = usePlayback();
@@ -64,7 +64,8 @@ export const LayerStack = memo(function LayerStack({ focus }: { focus: ID | null
     [comp, ids, isMagnetic],
   );
   const shared = { comp, ids, isSelected };
-  const contentHeight = stackHeight(ids.length) + END_SPACE;
+  const paddingBottom = END_SPACE + bottomInset;
+  const contentHeight = stackHeight(ids.length) + paddingBottom;
   return (
     <ReorderContext.Provider value={reorder}>
       <View style={styles.root}>
@@ -76,7 +77,7 @@ export const LayerStack = memo(function LayerStack({ focus }: { focus: ID | null
           stickyHeaderHeight={RULER_HEIGHT}
           leftColumnWidth={0}
           pinned={<Pinned {...shared} />}
-          paddingBottom={END_SPACE}
+          paddingBottom={paddingBottom}
           backgroundColor={theme.surface}
           onBackgroundTap={stopPicking}
           testID="alight-stack"
@@ -84,8 +85,8 @@ export const LayerStack = memo(function LayerStack({ focus }: { focus: ID | null
           <Bars {...shared} />
           <ReorderAutoScroll contentHeight={contentHeight} />
           <OpenAtPlayhead ids={ids} contentHeight={contentHeight} />
+          <ReturnToRow ids={ids} focus={focus} contentHeight={contentHeight} />
         </TimelineSurface>
-        {ids.length === 0 ? <EmptyStack /> : null}
       </View>
     </ReorderContext.Provider>
   );
@@ -112,7 +113,7 @@ function Pinned(props: RowsProps) {
   return (
     <>
       {mounted.map(({ layer, index }) => (
-        <RowPointer key={layer.id} layer={layer} top={rowTop(index)} />
+        <RowPointer key={layer.id} layer={layer} top={rowTop(index)} selected={isSelected.has(layer.id)} />
       ))}
       {mounted.map(({ layer, index }) => {
         const cutOut = cutOutBy(layer.id, comp.layers);
@@ -185,21 +186,37 @@ function OpenAtPlayhead({ ids, contentHeight }: { ids: ID[]; contentHeight: numb
   return null;
 }
 
-function EmptyStack() {
-  const theme = useTheme();
-  const openAdd = useAlightUi((s) => s.openAdd);
-  return (
-    <View style={styles.empty} pointerEvents="box-none">
-      <Pressable onPress={() => openAdd()} style={styles.emptyButton} accessibilityRole="button">
-        <Txt color={theme.textFaint}>Tap + to add your first layer</Txt>
-      </Pressable>
-    </View>
-  );
+/**
+ * When the other rows come back, the surface returns to where they were. If
+ * the layer that was worked on lies elsewhere (picked on the canvas, or added),
+ * the list goes to it instead.
+ */
+function ReturnToRow({ ids, focus, contentHeight }: { ids: ID[]; focus: ID | null; contentHeight: number }) {
+  const { scrollY, viewportHeight } = useTimeline();
+  const last = useRef<{ id: ID; scroll: number } | null>(null);
+  // Before the surface starts to move: layout effects of children run first.
+  useLayoutEffect(() => {
+    if (focus !== null) last.current = { id: focus, scroll: last.current?.scroll ?? scrollY.value };
+  }, [focus, scrollY]);
+  useEffect(() => {
+    if (focus !== null || last.current === null) return;
+    const { id, scroll } = last.current;
+    last.current = null;
+    const index = ids.indexOf(id);
+    if (index < 0) return;
+    const to = scrollIntoView(scroll, viewportHeight, rowTop(index), ROW_HEIGHT, contentHeight - viewportHeight, ROW_PITCH);
+    if (Math.abs(to - scroll) < 1) return;
+    scheduleOnUI(() => {
+      'worklet';
+      scrollY.value = glide(to);
+    });
+    // Only a change of `focus` moves the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+  return null;
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
   row: { position: 'absolute', left: 0, top: 0, width: 1, height: ROW_HEIGHT },
-  empty: { ...StyleSheet.absoluteFill, top: RULER_HEIGHT, alignItems: 'center', justifyContent: 'center', paddingBottom: END_SPACE / 2 },
-  emptyButton: { minHeight: tokens.hit, justifyContent: 'center', paddingHorizontal: tokens.space.lg },
 });

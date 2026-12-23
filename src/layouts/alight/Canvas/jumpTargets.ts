@@ -1,6 +1,6 @@
 /** Where the outer transport arrows go. Pure, so the rule can be tested. */
-export type JumpKind = 'keyframe' | 'layerEdge' | 'compEdge';
-export type Jump = { time: number; kind: JumpKind } | null;
+type JumpKind = 'keyframe' | 'layerEdge' | 'compEdge';
+type Jump = { time: number; kind: JumpKind } | null;
 
 export type JumpInput = {
   time: number;

@@ -5,7 +5,7 @@ import type { Layer, PropertyPath } from '@/engine/types';
  * Trimming keeps the keyframes that fall outside a clip, so that they come back
  * when it is made longer. These helpers only tell about the part inside it.
  */
-export type VisibleSegment = {
+type VisibleSegment = {
   /** Index of `from` among all keyframes of the property. */
   index: number;
   from: AnyKeyframe;
@@ -37,11 +37,6 @@ export function visibleTimes(layer: Layer, path: PropertyPath): number[] {
   return ((getAnimatable(layer, path)?.keyframes ?? []) as AnyKeyframe[])
     .map((k) => k.time)
     .filter((time) => shown.some((t) => Math.abs(t - time) < 0.005));
-}
-
-/** The property has a keyframe inside the clip, or moves there because of keyframes outside it. */
-export function isAnimated(layer: Layer, path: PropertyPath): boolean {
-  return visibleTimes(layer, path).length > 0 || visibleSegments(layer, path).length > 0;
 }
 
 /** Moves the playhead into the nearest stretch between two keyframes of these properties. False: there is none. */

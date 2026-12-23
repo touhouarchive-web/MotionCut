@@ -59,7 +59,7 @@ export const Menus = memo(function Menus({ timelineTop, transportBottom, bottomI
       />
       <ViewMenu visible={menu === 'view'} onClose={close} bottom={transportBottom} maxHeight={canvasHeight} />
       {menu === 'rail' && rail && single ? (
-        <RailMenu layer={single} rail={rail} onClose={close} bottom={bottomInset} maxHeight={panelHeight + 60} />
+        <RailMenu layer={single} rail={rail} onClose={close} bottom={bottomInset} maxHeight={panelHeight + 86} />
       ) : null}
     </>
   );
@@ -213,7 +213,12 @@ function RailMenu({ layer, rail, onClose, bottom, maxHeight }: RailMenuProps) {
       label: `Reset ${rail.title.toLowerCase()}`,
       icon: 'lucide:rotate-ccw',
       disabled: locked || rail.reset === null,
-      onPress: () => rail.reset && useProjectStore.getState().setProperties(layer.id, rail.reset, getTime()),
+      onPress: () => {
+        if (rail.reset === null) return;
+        // The pivot goes back to the middle, the picture stays.
+        if ('transform.anchorX' in rail.reset) act.moveAnchor(layer.id, 0, 0, getTime());
+        else useProjectStore.getState().setProperties(layer.id, rail.reset, getTime());
+      },
     },
     { id: 'previousKey', label: 'Previous keyframe', icon: 'lucide:skip-back', disabled: before === undefined, onPress: () => before !== undefined && seek(before) },
     { id: 'nextKey', label: 'Next keyframe', icon: 'lucide:skip-forward', disabled: after === undefined, onPress: () => after !== undefined && seek(after) },

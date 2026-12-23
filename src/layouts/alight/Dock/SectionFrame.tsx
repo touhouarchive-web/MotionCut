@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 
 import type { Layer } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
-import { EasingPanel, ErrorBoundary, tokens, useBackHandler, useTheme } from '@/ui';
+import { EasingPanel, ErrorBoundary, tokens, useTheme } from '@/ui';
 
 import { useAlightUi } from '../state/alightUi';
 import { LeftRail } from './LeftRail';
@@ -20,7 +20,6 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
   const curve = useAlightUi((s) => s.curve);
   const rail = useAlightUi((s) => s.rail);
   const closeSection = useAlightUi((s) => s.closeSection);
-  const setCurve = useAlightUi((s) => s.setCurve);
   const valid = section !== null && hasSection(layer, section);
 
   // Another kind of layer can be selected on the canvas while a section is open.
@@ -31,8 +30,6 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
     // Point editing on the canvas belongs to the shape section.
     if (section !== 'editShape' && useEditorStore.getState().drawMode === 'editPath') useEditorStore.getState().setDrawMode(null);
   }, [section]);
-  useBackHandler(valid, closeSection);
-  useBackHandler(valid && curve, () => setCurve(false));
 
   if (!valid) return <View style={{ height, backgroundColor: theme.surface2 }} />;
   const Content = SECTION_COMPONENTS[section];

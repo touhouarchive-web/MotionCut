@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { Easing, SlideInDown, SlideOutDown } from 'react-native-reanimated';
 
@@ -7,7 +8,7 @@ import { ErrorBoundary } from '@/ui';
 
 import type { PanelId } from '../Dock/dockConfig';
 import { look } from '../look';
-import { useCapCutUi } from '../state/capcutUi';
+import { DOUBLE_TAP_MS, useCapCutUi } from '../state/capcutUi';
 import { TitleHeader } from './frame';
 import { PANEL_INFO } from './panelInfo';
 import { PANELS } from './registry';
@@ -32,6 +33,16 @@ export function PanelHost({
   /** What the keyboard covers. A tall panel keeps its place behind it, a low one moves up. */
   keyboard: number;
 }) {
+  const [settled, setSettled] = useState<PanelId | null>(null);
+  useEffect(() => {
+    if (!panel) {
+      setSettled(null);
+      return;
+    }
+    const timer = setTimeout(() => setSettled(panel), DOUBLE_TAP_MS);
+    return () => clearTimeout(timer);
+  }, [panel]);
+
   if (!panel) return null;
   const info = PANEL_INFO[panel];
   const Body = PANELS[panel];
@@ -42,6 +53,7 @@ export function PanelHost({
   return (
     <Animated.View
       key={panel}
+      pointerEvents={settled === panel ? 'auto' : 'box-only'}
       entering={SlideInDown.duration(190).easing(CURVE)}
       exiting={SlideOutDown.duration(150).easing(CURVE)}
       style={[styles.panel, { height, bottom: info.tall ? 0 : keyboard, paddingBottom: covered }]}

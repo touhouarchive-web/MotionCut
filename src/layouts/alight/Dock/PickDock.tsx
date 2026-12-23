@@ -8,7 +8,7 @@ import { copy, duplicate, group } from '../common/actions';
 import { useSelectedIds } from '../common/project';
 import { useGuarded } from '../common/useGuarded';
 
-export const PICK_DOCK = 54;
+const PICK_DOCK = 54;
 
 /** What several picked layers are mostly picked for. The rest is in the "..." menu above. */
 export const PickDock = memo(function PickDock({ bottomInset }: { bottomInset: number }) {

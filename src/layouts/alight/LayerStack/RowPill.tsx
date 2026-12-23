@@ -20,8 +20,8 @@ import { useAlightUi } from '../state/alightUi';
 import { useIsDragging, usePillGesture, useStackRowStyle } from './reorder';
 
 export const PILL_WIDTH = 60;
-/** Width of the "<" tab at the start of a selected bar. */
-const TRIM_TAB = 27;
+/** Width of the "<" and ">" tabs at the ends of a selected bar. */
+export const TRIM_TAB = 27;
 const COLOR = '#2B313F';
 const EDGE = '#3E4557';
 

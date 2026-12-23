@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { useLayoutModeStore } from '@/engine/layoutModeStore';
 import { Button, Sheet, tokens, Txt, useTheme } from '@/ui';
@@ -7,7 +7,7 @@ import { Button, Sheet, tokens, Txt, useTheme } from '@/ui';
 import { copyText } from '../lib/clipboard';
 import { diagnosticsText, versionLabel } from '../lib/diagnostics';
 import { InterfaceChoice } from './InterfaceChoice';
-import { LICENCES } from './licences';
+import licences from './licenceTexts.json';
 
 /** Home → gear: starting interface, diagnostics, about. */
 export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
@@ -15,6 +15,7 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
   const mode = useLayoutModeStore((s) => s.mode);
   const setMode = useLayoutModeStore((s) => s.setMode);
   const [showLicences, setShowLicences] = useState(false);
+  const [openLicence, setOpenLicence] = useState<string | null>(null);
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Settings" height={0.72} dim testID="settings-sheet">
@@ -63,14 +64,26 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
             testID="toggle-licences"
           />
           {showLicences
-            ? LICENCES.map((item) => (
+            ? licences.map((item) => (
                 <View key={item.name} style={[styles.licence, { borderBottomColor: theme.line }]}>
-                  <Txt size="sm" style={styles.licenceName}>
-                    {item.name}
-                  </Txt>
-                  <Txt size="sm" dim>
-                    {item.licence}
-                  </Txt>
+                  <Pressable
+                    style={styles.licenceRow}
+                    onPress={() => setOpenLicence((open) => (open === item.name ? null : item.name))}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: openLicence === item.name }}
+                  >
+                    <Txt size="sm" style={styles.licenceName}>
+                      {item.name}
+                    </Txt>
+                    <Txt size="sm" dim>
+                      {item.licence}
+                    </Txt>
+                  </Pressable>
+                  {openLicence === item.name ? (
+                    <Txt size="xs" dim style={styles.licenceText}>
+                      {item.text}
+                    </Txt>
+                  ) : null}
                 </View>
               ))
             : null}
@@ -83,12 +96,14 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
 const styles = StyleSheet.create({
   body: { gap: tokens.space.xl, paddingBottom: tokens.space.xl },
   group: { gap: tokens.space.sm },
-  licence: {
+  licence: { borderBottomWidth: StyleSheet.hairlineWidth },
+  licenceRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: tokens.space.md,
-    paddingVertical: tokens.space.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: 40,
   },
   licenceName: { flex: 1 },
+  licenceText: { paddingBottom: tokens.space.md },
 });

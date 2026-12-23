@@ -10,7 +10,8 @@ export type PadBox = { key: TransformKey; label: string; name: string };
 export type PadDef = {
   id: PadMode;
   title: string;
-  icon: string;
+  /** null: the font has no such icon, so the rail draws it. */
+  icon: string | null;
   groups: PadBox[][];
   hints: string[];
   /** Resting values of everything the mode can change. */
@@ -47,7 +48,7 @@ export const PAD_MODES: PadDef[] = [
   {
     id: 'skew',
     title: 'Skew',
-    icon: 'skew-more',
+    icon: null,
     groups: [[box('skewX', 'X', 'Skew sideways'), box('skewY', 'Y', 'Skew up and down')]],
     hints: ['Swipe here to slant the layer'],
     rest: { skewX: 0, skewY: 0 },
@@ -79,8 +80,14 @@ const SLOW = 0.5;
 const DOUBLING = 130;
 const MIN_SCALE = 0.01;
 
+/** At 90 degrees a slanted layer is infinitely wide. */
+function limitSkew(value: number): number {
+  'worklet';
+  return Math.min(85, Math.max(-85, value));
+}
+
 /** Moves the pivot and makes up for it with the position, so the picture stays where it is. */
-export function pivotTo(base: TransformValues, anchorX: number, anchorY: number): Values {
+function pivotTo(base: TransformValues, anchorX: number, anchorY: number): Values {
   'worklet';
   const at = positionForAnchor(base, anchorX, anchorY);
   const tilted = Math.abs(at.z - base.z) > 1e-6;
@@ -115,11 +122,7 @@ export function swipe(mode: PadMode, group: PadGroup, base: TransformValues, dx:
     return { scaleX: grow(base.scaleX, dx), scaleY: grow(base.scaleY, -dy) };
   }
   if (mode === 'skew') {
-    const limit = (v: number) => {
-      'worklet';
-      return Math.min(85, Math.max(-85, v));
-    };
-    return { skewX: limit(base.skewX + dx * 0.3), skewY: limit(base.skewY + dy * 0.3) };
+    return { skewX: limitSkew(base.skewX + dx * 0.3), skewY: limitSkew(base.skewY + dy * 0.3) };
   }
   return pivotTo(base, base.anchorX + dx * step, base.anchorY + dy * step);
 }
@@ -149,6 +152,7 @@ export function fromShown(key: TransformKey, shown: number, canvas: Canvas): num
   if (key === 'x') return shown - canvas.width / 2;
   if (key === 'y') return shown - canvas.height / 2;
   if (key === 'scaleX' || key === 'scaleY') return shown / 100;
+  if (key === 'skewX' || key === 'skewY') return limitSkew(shown);
   return shown;
 }
 

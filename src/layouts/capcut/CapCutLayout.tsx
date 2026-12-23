@@ -6,7 +6,7 @@ import { SkiaViewport } from '@/canvas/SkiaViewport';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
 import type { ID } from '@/engine/types';
-import { useBackHandler, useKeyboardHeight } from '@/ui';
+import { useBackHandler, useKeyboardHeight, useToastPlace } from '@/ui';
 
 import { BakeErrors } from './BakeErrors';
 import { BusyPill } from './BusyPill';
@@ -76,6 +76,9 @@ export function CapCutLayout({ onClose, onExport }: CapCutLayoutProps) {
         ? Math.min(panelHeight(panel, panelLayer), room, size.height - keyboard - canvasTop - LEAST_CANVAS)
         : clearOfStoryline(panelHeight(panel, panelLayer) + insets.bottom, room);
   const canvasHeight = tall ? size.height - height - canvasTop - 8 : z.canvas - CONTROLS_HEIGHT;
+
+  // At the foot of the picture: down on the panels they would lie over the very controls in use.
+  useToastPlace(fullscreen ? null : (tall ? height + 8 : size.height - canvasTop - z.canvas + CONTROLS_HEIGHT) + 10);
 
   const hidden = fullscreen ? 'no-hide-descendants' : 'auto';
   return (

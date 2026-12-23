@@ -25,7 +25,7 @@ import { nearestSlot, rowTop, rowTops } from './stackModel';
 
 const GLIDE = { duration: 160 };
 
-export type Reorder = {
+type Reorder = {
   /** Content-space top of every row, with room made for the row being dragged. UI thread. */
   tops: SharedValue<Record<ID, number>>;
   /** Layer ids, front first. */

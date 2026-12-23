@@ -48,6 +48,8 @@ export async function addClips(playback: Playback): Promise<void> {
         }
       });
       playback.seek(first);
+      // The engine selects what it adds: here the last clip, far from the playhead, for "Delete" to hit unseen.
+      if (primary) useEditorStore.getState().select(null);
     },
     fail,
   );

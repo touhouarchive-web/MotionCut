@@ -5,7 +5,7 @@ import type { ID, PropertyPath } from '@/engine/types';
 import type { SectionId } from '../Dock/sections';
 
 export type AddTab = 'shape' | 'media' | 'audio' | 'object';
-export type MenuId = 'layer' | 'copy' | 'view' | 'rail';
+type MenuId = 'layer' | 'copy' | 'view' | 'rail';
 /** What the keyframe, curve and "..." buttons of the left rail act on. Set by the open section. */
 export type RailTarget = {
   paths: PropertyPath[];

@@ -11,7 +11,7 @@ import { Prop } from '../common/Prop';
 import { getLayer, useAsset } from '../common/project';
 import { useGuarded } from '../common/useGuarded';
 
-export type Sounding = VideoLayer | AudioLayer;
+type Sounding = VideoLayer | AudioLayer;
 const seconds = (v: number) => `${v.toFixed(1)} s`;
 
 /** Volume, fades and beats of a layer that makes sound. */

@@ -15,6 +15,7 @@ export function ToastHost() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const entry = useOverlayStore((s) => s.toast);
+  const bottom = useOverlayStore((s) => s.toastBottom);
 
   useEffect(() => {
     if (!entry) return;
@@ -30,7 +31,7 @@ export function ToastHost() {
   const kind = entry.kind ?? 'info';
   const icon = ICONS[kind];
   return (
-    <View pointerEvents="box-none" style={[styles.host, { paddingBottom: insets.bottom + 96 }]}>
+    <View pointerEvents="box-none" style={[styles.host, { paddingBottom: bottom ?? insets.bottom + 96 }]}>
       <Animated.View
         key={entry.id}
         entering={FadeInDown.duration(tokens.motion.base)}

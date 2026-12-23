@@ -141,8 +141,9 @@ export const SpeedCurveEditor = memo(function SpeedCurveEditor({
           manager.fail();
           return;
         }
-        grabX.value = spot.x;
-        grabY.value = spot.y;
+        // From the finger to the point it holds.
+        grabX.value = spot.x - touch.x;
+        grabY.value = spot.y - touch.y;
       })
       .onStart(() => {
         moved.value = true;
@@ -152,12 +153,12 @@ export const SpeedCurveEditor = memo(function SpeedCurveEditor({
         const i = selected.value;
         const before = points.value[i];
         if (!before) return;
-        const y = grabY.value + e.translationY;
+        const y = grabY.value + e.y;
         // Normal speed attracts: it is the value people look for most.
         const atNormal = Math.abs(y - rateToY(plot, 1)) < 5;
         const rate = atNormal ? 1 : roundRate(yToRate(plot, y));
         if (rate === 1 && before.rate !== 1) scheduleOnRN(haptics.tick);
-        const x = (grabX.value + e.translationX - plot.x) / plot.width;
+        const x = (grabX.value + e.x - plot.x) / plot.width;
         const next = movePoint(points.value, i, x, rate);
         points.value = next;
         scheduleOnRN(push, next);

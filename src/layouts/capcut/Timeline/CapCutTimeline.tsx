@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -14,7 +14,7 @@ import {
 
 import { look } from '../look';
 
-import { useCapCutUi } from '../state/capcutUi';
+import { DOUBLE_TAP_MS, useCapCutUi } from '../state/capcutUi';
 import { useComp } from '../state/hooks';
 import { AddRow } from './AddRow';
 import { GroupBar } from './GroupBar';
@@ -61,12 +61,20 @@ export function CapCutTimeline() {
   const specs = useMemo(() => rows.map((row, i) => toSpec(row, i, magnetic)), [rows, magnetic]);
   const duration = useMemo(() => (comp ? compDuration(comp) : 0), [comp]);
 
+  const selectedAt = useRef(0);
+  useEffect(
+    () =>
+      useEditorStore.subscribe((s, before) => {
+        if (s.selectedLayerIds !== before.selectedLayerIds) selectedAt.current = Date.now();
+      }),
+    [],
+  );
   const onPressClip = useCallback((layer: Layer) => {
     const editor = useEditorStore.getState();
     if (useCapCutUi.getState().multi) editor.select(layer.id, true);
-    // A second tap on the selected clip lets go of it.
-    else if (editor.selectedLayerIds.length === 1 && editor.selectedLayerIds[0] === layer.id) editor.select(null);
-    else editor.select(layer.id);
+    else if (editor.selectedLayerIds.length !== 1 || editor.selectedLayerIds[0] !== layer.id) editor.select(layer.id);
+    // Another tap on the selected clip lets go of it, unless it is the rest of the double tap that selected or added it.
+    else if (Date.now() - selectedAt.current > DOUBLE_TAP_MS) editor.select(null);
   }, []);
   /** Below the last lane, or on an "Add" row: the clip gets a lane of its own there. */
   const onDrop = useCallback(

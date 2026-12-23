@@ -13,17 +13,19 @@ import { layerTitle } from '../common/layerInfo';
 import { useAlightUi } from '../state/alightUi';
 import { useStackRowStyle } from './reorder';
 import { ROW_HEIGHT } from '../screen';
-import { PILL_WIDTH } from './RowPill';
+import { PILL_WIDTH, TRIM_TAB } from './RowPill';
 
-/** Less of the bar than this counts as "not in view", px. */
+/** Less of the bar than this counts as "not in view" on the right, px. */
 const PEEK = 14;
+/** A keyframe or a trim tab at the end of a bar still shows beside the pill. */
+const KEYFRAME = 6;
 
 /**
  * A project cut in CapCut mode has many rows whose clip is somewhere else in
  * time. Instead of an empty row it shows the clip's name at the edge it lies
  * behind; a tap goes there.
  */
-export const RowPointer = memo(function RowPointer({ layer, top }: { layer: Layer; top: number }) {
+export const RowPointer = memo(function RowPointer({ layer, top, selected }: { layer: Layer; top: number; selected: boolean }) {
   const { time } = usePlayback();
   const { pps, viewportWidth } = useTimeline();
   const place = useStackRowStyle(layer.id, top);
@@ -34,7 +36,8 @@ export const RowPointer = memo(function RowPointer({ layer, top }: { layer: Laye
     const centre = viewportWidth / 2;
     const left = centre + (start - time.value) * pps.value;
     const right = left + duration * pps.value;
-    return right < PILL_WIDTH + PEEK ? -1 : left > viewportWidth - PEEK ? 1 : 0;
+    const beyond = selected ? TRIM_TAB : KEYFRAME;
+    return right + beyond < PILL_WIDTH ? -1 : left - (selected ? TRIM_TAB : 0) > viewportWidth - PEEK ? 1 : 0;
   });
   return (
     <Animated.View style={[styles.row, place]} pointerEvents="box-none">
@@ -58,7 +61,7 @@ function Pointer({ layer, side, at }: { layer: Layer; side: SharedValue<number>;
     <Animated.View style={[styles.side, at === 1 ? styles.right : styles.left, style]}>
       <Pressable
         onPress={go}
-        style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.button, { backgroundColor: theme.surface }, pressed && styles.pressed]}
         accessibilityRole="button"
         accessibilityLabel={`Go to ${title}, ${at === 1 ? 'later' : 'earlier'}`}
       >

@@ -1,5 +1,5 @@
 /** Sizes of the screen, as fractions of the height between the system bars. Pure. */
-export type Zones = {
+type Zones = {
   top: number;
   canvas: number;
   transport: number;

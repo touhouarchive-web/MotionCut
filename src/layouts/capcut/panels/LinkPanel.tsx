@@ -7,6 +7,7 @@ import { Segmented, TileGrid } from '@/ui';
 
 import { LAYER_TYPE_ICON } from '../Dock/dockConfig';
 import { useComp, useLayer } from '../state/hooks';
+import { clipLabel } from '../Timeline/clipLook';
 import { PanelTabs } from './frame';
 import { Hint, type PanelProps } from './parts';
 
@@ -66,7 +67,7 @@ export function LinkPanel({ layerId }: PanelProps) {
         <Hint icon="lucide:link">Add another layer first, then link this one to it.</Hint>
       ) : (
         <TileGrid
-          items={list.map((l) => ({ id: l.id, label: l.name, icon: LAYER_TYPE_ICON[l.type] }))}
+          items={list.map((l) => ({ id: l.id, label: clipLabel(l), icon: LAYER_TYPE_ICON[l.type] }))}
           noneLabel="None"
           selectedId={current}
           onSelect={(choice) => pick(choice?.id ?? null)}

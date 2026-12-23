@@ -50,7 +50,7 @@ export const Popover = memo(function Popover({ visible, onClose, items, side, in
   const shown = parent?.items ?? items;
   return (
     <View style={styles.host}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close menu" />
+      <Pressable style={styles.outside} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close menu" />
       <Animated.View
         entering={FadeIn.duration(120)}
         exiting={FadeOut.duration(90)}
@@ -121,6 +121,8 @@ function Row({ item, onPress, tint, dim = false }: { item: MenuItem; onPress: ()
 
 const styles = StyleSheet.create({
   host: { ...StyleSheet.absoluteFill, zIndex: 40 },
+  // Not quite transparent: on Android, gestures go through views without a background.
+  outside: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(20, 23, 32, 0.01)' },
   menu: { position: 'absolute', backgroundColor: MENU, borderRadius: 10, overflow: 'hidden', elevation: 12 },
   dockRight: { borderTopRightRadius: 0, borderBottomRightRadius: 0 },
   dockLeft: { borderTopLeftRadius: 0, borderBottomLeftRadius: 0 },

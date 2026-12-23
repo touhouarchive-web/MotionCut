@@ -26,7 +26,7 @@ type Props = { segment: SegmentEasing; layerId: ID } & Pick<EasingPanelProps, 'o
 export const SheetEasing = memo(function SheetEasing({ segment, layerId, onClose, graphHeight, scroll }: Props) {
   const { playing } = usePlayback();
   const { start } = useLayerTiming(layerId);
-  const { easing, index, count, name, label, locked, startTime, endTime, setEasing, goTo } = segment;
+  const { easing, index, count, name, locked, startTime, endTime, setEasing, goTo } = segment;
   const handles = useMemo(() => (easing ? handlesOf(easing) : null), [easing]);
   const close = onClose ? <IconButton icon="lucide:x" size={20} accessibilityLabel="Close curves" onPress={onClose} /> : null;
 
@@ -41,7 +41,7 @@ export const SheetEasing = memo(function SheetEasing({ segment, layerId, onClose
         />
         <View style={styles.title}>
           <Txt weight="semibold" align="center" numberOfLines={1}>
-            {label ? `${label}: ${name}` : name}
+            {name}
           </Txt>
           <Txt size="sm" dim tabular align="center" numberOfLines={1}>
             {`Segment ${index + 1} of ${count} · ${formatDuration(startTime - start)} to ${formatDuration(endTime - start)}`}

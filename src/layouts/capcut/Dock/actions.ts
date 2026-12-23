@@ -161,14 +161,8 @@ export const ACTIONS: Record<ActionId, (playback: Playback) => void | Promise<vo
     store().moveLayer(layer.id, nearestCut(sortedClips(comp, primary.id), layer.start), primary.id);
     if (getLayer(layer.id)?.trackId !== primary.id) toast('This layer can’t go on the main track');
   },
-  forward() {
-    const layer = selected();
-    if (layer) store().nudgeLayer(layer.id, 'up');
-  },
-  backward() {
-    const layer = selected();
-    if (layer) store().nudgeLayer(layer.id, 'down');
-  },
+  forward: () => nudge('up', 'This is already in front of everything'),
+  backward: () => nudge('down', 'This is already behind the other overlays'),
   // The other skin can hide or lock a whole lane; showing or unlocking a clip lifts that as well.
   toggleVisible() {
     const layer = selected();
@@ -231,6 +225,14 @@ export const ACTIONS: Record<ActionId, (playback: Playback) => void | Promise<vo
     toast(ids.length === 1 ? 'Clip deleted' : `${ids.length} clips deleted`, { action: undo });
   },
 };
+
+function nudge(direction: 'up' | 'down', atTheEnd: string): void {
+  const layer = selected();
+  if (!layer) return;
+  const { project } = store();
+  store().nudgeLayer(layer.id, direction);
+  if (store().project === project) toast(atTheEnd);
+}
 
 function groupSelection(mask: boolean): void {
   const id = store().groupLayers(selection(), { mask });

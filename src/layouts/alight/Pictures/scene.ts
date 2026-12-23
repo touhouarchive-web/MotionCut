@@ -5,7 +5,7 @@ import type { Composition, ID, Layer, Scene } from '@/engine/types';
 /** Something to draw on a tile: one moment of a small composition. */
 export type Shot = { scene: Scene; compId: ID; width: number; height: number; time: number };
 
-export type Stage = { width: number; height: number; background?: string };
+type Stage = { width: number; height: number; background?: string };
 
 /** Fills a composition with layers, back to front, each on a track of its own. */
 function fill(comp: Composition, layers: Layer[]): void {

@@ -30,6 +30,9 @@ type CapCutUi = {
   reset: () => void;
 };
 
+/** What appears under the finger takes no touches for this long: they were meant for what was there before. */
+export const DOUBLE_TAP_MS = 260;
+
 const CLOSED = { menu: null, panel: null, tab: null, transitionFor: null, multi: false, busy: null };
 
 export const useCapCutUi = create<CapCutUi>()((set) => ({

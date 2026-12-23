@@ -9,7 +9,7 @@ import type { Animatable, Easing, Layer, NullLayer, ShapeKind, ShapeLayer, TextL
  */
 export type Key = [time: number, value: number, easing?: Easing];
 /** A resting value, or keyframes. */
-export type Value = number | Key[];
+type Value = number | Key[];
 
 export const LINEAR: Easing = { type: 'linear' };
 export const HOLD: Easing = { type: 'hold' };

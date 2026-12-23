@@ -27,7 +27,8 @@ const PAGES = Array.from({ length: Math.ceil(SHAPES.length / SHAPES_PER_PAGE) },
 function silhouette(def: ShapeDef): Shot {
   const { kind, path, values, line } = shapeRecipe(def, 200, SILHOUETTE);
   const layer = createShapeLayer(kind, path);
-  const { shape, fill, stroke } = layer;
+  const { shape, fill, stroke, transform } = layer;
+  transform.x.value = transform.y.value = 0;
   fill.color.value = stroke.color.value = SILHOUETTE;
   if (line) {
     fill.type = 'none';
@@ -85,7 +86,8 @@ export function ShapeTab({ width, height }: TabProps) {
       const layer = getLayer(id);
       if (layer?.type !== 'shape') return false;
       store.updateLayer<ShapeLayer>(id, { fill: { ...layer.fill, type: line ? 'none' : 'solid' }, stroke: { ...layer.stroke, enabled: line } });
-      store.setProperties(id, values, time);
+      // A path keeps the place it was drawn at. These come out in the middle, at round numbers.
+      store.setProperties(id, { ...values, 'transform.x': 0, 'transform.y': 0 }, time);
       return true;
     });
     if (!added) {

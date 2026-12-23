@@ -2,10 +2,18 @@
  * Scene + time → what to draw. Runs once per frame on the UI thread and in the
  * export runtime, and gives the same answer on the JS thread and in tests.
  *
+ * Most layers rest most of the time, and phones interpret this code. So each
+ * runtime remembers, per layer and per composition OBJECT, what doesn't change
+ * (scenes are immutable: an edit makes new objects), and whatever is at rest
+ * comes back as the same object as in the frame before. The compositor relies on
+ * that to see which layers it can draw again without looking at them. Results
+ * must not be written to.
+ *
  * All worklets; helpers come before callers.
  */
 import { clipAnimationDelta, neutralDelta } from './animationPresets';
-import { sampleAny, sampleColor, sampleNumber } from './interpolation';
+import { makeCurves, sampleCurves, sampleNumber } from './interpolation';
+import type { Curves, CurveValues } from './interpolation';
 import {
   focalLengthFor,
   cameraView,
@@ -21,6 +29,7 @@ import type { TransformValues } from './matrix';
 import { clampedSourceTime } from './timeMap';
 import type {
   Animatable,
+  CameraLayer,
   Crop,
   DrawLayer,
   ID,
@@ -34,6 +43,7 @@ import type {
   Scene,
   SceneComp,
   TimedSource,
+  TransformKey,
   Vec2,
   VectorPath,
 } from './types';
@@ -41,26 +51,151 @@ import type {
 /** Slack for comparing times: far below one frame, far above rounding errors. */
 const TIME_EPS = 1e-4;
 
-/** Transform values at a layer-local time, with any live gesture values on top. */
+type Size = { width: number; height: number };
+
+type EffectMemo = {
+  id: ID;
+  type: ResolvedEffect['type'];
+  preset: string | null;
+  params: Curves;
+  seen: CurveValues | null;
+  value: ResolvedEffect | null;
+};
+type MaskMemo = { mask: Layer['masks'][number]; shape: Curves; seen: CurveValues | null; value: ResolvedMask | null };
+
+/** What is known about one layer object, and its results of the last frame. */
+type LayerMemo = {
+  transform: Curves;
+  /** Text and shape values by property path, with 'anim.wipe' at rest. */
+  content: Curves;
+  contentSeen: CurveValues | null;
+  effects: EffectMemo[];
+  fx: ResolvedEffect[];
+  fxBlur: number;
+  masks: MaskMemo[];
+  resolvedMasks: ResolvedMask[];
+  /** Own transform as a matrix. */
+  own: { values: CurveValues; matrix: Matrix4 } | null;
+  /** Product of the matrices of all ancestors. */
+  chain: { links: Matrix4[]; product: Matrix4 } | null;
+  /** Layer space → composition px. */
+  placed: { own: Matrix4; ancestors: Matrix4 | null; view: Matrix4; matrix: Matrix4 } | null;
+  size: { asset: MediaAsset | undefined; width: number; height: number; size: Size } | null;
+};
+
+type CompMemo = {
+  /** Layers with something to draw, bottom → top. */
+  items: { layer: Layer; seen: boolean; from: number; until: number }[];
+  /** Topmost first. */
+  cameras: CameraLayer[];
+  /** The view without a camera. */
+  flat: Matrix4;
+  view: { camera: CurveValues; ancestors: Matrix4 | null; zoom: number; focal: number; matrix: Matrix4 } | null;
+};
+
+function contentOf(layer: Layer): Record<string, Animatable<number> | Animatable<string>> {
+  'worklet';
+  if (layer.type === 'text') {
+    const text = layer.text;
+    return {
+      'text.fontSize': text.fontSize,
+      'text.color': text.color,
+      'text.letterSpacing': text.letterSpacing,
+      'text.strokeColor': text.strokeColor,
+      'text.strokeWidth': text.strokeWidth,
+    };
+  }
+  if (layer.type === 'shape') {
+    const { shape, fill, stroke } = layer;
+    return {
+      'shape.width': shape.width,
+      'shape.height': shape.height,
+      'shape.cornerRadius': shape.cornerRadius,
+      'shape.points': shape.points,
+      'shape.innerRadius': shape.innerRadius,
+      'fill.color': fill.color,
+      'fill.color2': fill.color2,
+      'fill.angle': fill.angle,
+      'stroke.color': stroke.color,
+      'stroke.width': stroke.width,
+      'stroke.trimStart': stroke.trimStart,
+      'stroke.trimEnd': stroke.trimEnd,
+    };
+  }
+  return {};
+}
+
+/** Only for layers of a scene or of the store, which never change in place. */
+function layerMemo(layer: Layer): LayerMemo {
+  'worklet';
+  const store = globalThis as unknown as { __motioncutLayers?: WeakMap<Layer, LayerMemo> };
+  let memos = store.__motioncutLayers;
+  if (!memos) {
+    memos = new WeakMap();
+    store.__motioncutLayers = memos;
+  }
+  let memo = memos.get(layer);
+  if (memo) return memo;
+  const effects: EffectMemo[] = [];
+  for (let i = 0; i < layer.effects.length; i++) {
+    const e = layer.effects[i]!;
+    if (e.enabled) effects.push({ id: e.id, type: e.type, preset: e.preset, params: makeCurves(e.params), seen: null, value: null });
+  }
+  const masks: MaskMemo[] = [];
+  for (let i = 0; i < layer.masks.length; i++) {
+    const m = layer.masks[i]!;
+    if (!m.enabled) continue;
+    const shape = makeCurves({
+      x: m.x, y: m.y, width: m.width, height: m.height, rotation: m.rotation,
+      cornerRadius: m.cornerRadius, feather: m.feather, opacity: m.opacity,
+    });
+    masks.push({ mask: m, shape, seen: null, value: null });
+  }
+  const content = makeCurves(contentOf(layer));
+  content.fixed['anim.wipe'] = 1;
+  memo = {
+    transform: makeCurves(layer.transform),
+    content,
+    contentSeen: null,
+    effects,
+    fx: [],
+    fxBlur: 0,
+    masks,
+    resolvedMasks: [],
+    own: null,
+    chain: null,
+    placed: null,
+    size: null,
+  };
+  memos.set(layer, memo);
+  return memo;
+}
+
+/** Transform values at a layer-local time, with any live gesture values on top. The caller may change them. */
 export function transformAt(layer: Layer, localTime: number, overrides: LiveOverrides | null): TransformValues {
   'worklet';
-  const t = layer.transform;
+  const values = { ...sampleCurves(layerMemo(layer).transform, localTime) } as TransformValues;
   const o = overrides ? overrides[layer.id] : undefined;
-  return {
-    x: o?.x ?? sampleNumber(t.x, localTime),
-    y: o?.y ?? sampleNumber(t.y, localTime),
-    z: o?.z ?? sampleNumber(t.z, localTime),
-    scaleX: o?.scaleX ?? sampleNumber(t.scaleX, localTime),
-    scaleY: o?.scaleY ?? sampleNumber(t.scaleY, localTime),
-    rotation: o?.rotation ?? sampleNumber(t.rotation, localTime),
-    rotationX: o?.rotationX ?? sampleNumber(t.rotationX, localTime),
-    rotationY: o?.rotationY ?? sampleNumber(t.rotationY, localTime),
-    anchorX: o?.anchorX ?? sampleNumber(t.anchorX, localTime),
-    anchorY: o?.anchorY ?? sampleNumber(t.anchorY, localTime),
-    skewX: o?.skewX ?? sampleNumber(t.skewX, localTime),
-    skewY: o?.skewY ?? sampleNumber(t.skewY, localTime),
-    opacity: o?.opacity ?? sampleNumber(t.opacity, localTime),
-  };
+  if (o) {
+    for (const key in o) {
+      const live = o[key as TransformKey];
+      if (live !== undefined && live !== null) values[key as TransformKey] = live;
+    }
+  }
+  return values;
+}
+
+/** A layer's own transform as a matrix; the same array as long as nothing moves. */
+function ownMatrix(layer: Layer, localTime: number, overrides: LiveOverrides | null): Matrix4 {
+  'worklet';
+  if (overrides && overrides[layer.id]) return composeTransform(transformAt(layer, localTime, overrides));
+  const memo = layerMemo(layer);
+  const values = sampleCurves(memo.transform, localTime);
+  const last = memo.own;
+  if (last !== null && last.values === values) return last.matrix;
+  const matrix = composeTransform(values as TransformValues);
+  memo.own = { values, matrix };
+  return matrix;
 }
 
 /**
@@ -74,16 +209,26 @@ function ancestorMatrix(comp: SceneComp, layer: Layer, time: number, overrides: 
   let parentId = layer.parentId;
   if (!parentId) return null;
   const seen: ID[] = [layer.id];
-  let m: Matrix4 | null = null;
+  const links: Matrix4[] = [];
   while (parentId && seen.indexOf(parentId) < 0) {
     const parent: Layer | undefined = comp.parents[parentId];
     if (!parent) break;
     seen.push(parentId);
-    const own = composeTransform(transformAt(parent, time - parent.start, overrides));
-    m = m === null ? own : multiply4(own, m);
+    links.push(ownMatrix(parent, time - parent.start, overrides));
     parentId = parent.parentId;
   }
-  return m;
+  const n = links.length;
+  if (n === 0) return null;
+  if (n === 1) return links[0]!;
+  const memo = layerMemo(layer);
+  const last = memo.chain;
+  let same = last !== null && last.links.length === n;
+  for (let i = 0; same && i < n; i++) same = last!.links[i] === links[i];
+  if (same) return last!.product;
+  let product = links[0]!;
+  for (let i = 1; i < n; i++) product = multiply4(links[i]!, product);
+  memo.chain = { links, product };
+  return product;
 }
 
 function isActive(comp: SceneComp, id: ID, time: number): boolean {
@@ -92,31 +237,68 @@ function isActive(comp: SceneComp, id: ID, time: number): boolean {
   return range !== undefined && time >= range.start - TIME_EPS && time < range.end - TIME_EPS;
 }
 
+function seenByCamera(layer: Layer): boolean {
+  'worklet';
+  return layer.type !== 'audio' && layer.type !== 'null' && layer.type !== 'camera' && layer.type !== 'adjustment';
+}
+
+function compMemo(comp: SceneComp): CompMemo {
+  'worklet';
+  const store = globalThis as unknown as { __motioncutComps?: WeakMap<SceneComp, CompMemo> };
+  let memos = store.__motioncutComps;
+  if (!memos) {
+    memos = new WeakMap();
+    store.__motioncutComps = memos;
+  }
+  let memo = memos.get(comp);
+  if (memo) return memo;
+  const flat = multiply4(
+    translate4(comp.width / 2, comp.height / 2, 0),
+    cameraView(null, 1, focalLengthFor(comp.width, comp.height)),
+  );
+  memo = { items: [], cameras: [], flat, view: null };
+  for (let i = 0; i < comp.order.length; i++) {
+    const layer = comp.layers[comp.order[i]!];
+    if (!layer) continue;
+    if (layer.type === 'camera') memo.cameras.unshift(layer);
+    const range = comp.ranges[layer.id];
+    if (!range || layer.type === 'camera' || layer.type === 'audio' || layer.type === 'null') continue;
+    memo.items.push({ layer, seen: seenByCamera(layer), from: range.start - TIME_EPS, until: range.end - TIME_EPS });
+  }
+  memos.set(comp, memo);
+  return memo;
+}
+
 /**
  * Centre-origin composition space → composition px, as seen by the topmost
  * active camera (or, with `useCamera` false or no camera, straight on).
  */
 function viewMatrix(comp: SceneComp, time: number, overrides: LiveOverrides | null, useCamera: boolean): Matrix4 {
   'worklet';
-  const toPixels = translate4(comp.width / 2, comp.height / 2, 0);
-  if (useCamera) {
-    for (let i = comp.order.length - 1; i >= 0; i--) {
-      const layer = comp.layers[comp.order[i]!];
-      if (!layer || layer.type !== 'camera' || !isActive(comp, layer.id, time)) continue;
-      const local = time - layer.start;
-      const focal = sampleNumber(layer.focalLength, local);
-      const own = cameraWorld(transformAt(layer, local, overrides), focal);
-      const ancestors = ancestorMatrix(comp, layer, time, overrides);
-      const world = ancestors === null ? own : multiply4(ancestors, own);
-      return multiply4(toPixels, cameraView(world, sampleNumber(layer.zoom, local), focal));
+  const memo = compMemo(comp);
+  if (!useCamera) return memo.flat;
+  for (let i = 0; i < memo.cameras.length; i++) {
+    const camera = memo.cameras[i]!;
+    if (!isActive(comp, camera.id, time)) continue;
+    const local = time - camera.start;
+    const live = overrides !== null && overrides[camera.id] !== undefined;
+    const values = live
+      ? transformAt(camera, local, overrides)
+      : (sampleCurves(layerMemo(camera).transform, local) as TransformValues);
+    const ancestors = ancestorMatrix(comp, camera, time, overrides);
+    const zoom = sampleNumber(camera.zoom, local);
+    const focal = sampleNumber(camera.focalLength, local);
+    const last = memo.view;
+    if (last !== null && last.camera === values && last.ancestors === ancestors && last.zoom === zoom && last.focal === focal) {
+      return last.matrix;
     }
+    const own = cameraWorld(values, focal);
+    const world = ancestors === null ? own : multiply4(ancestors, own);
+    const matrix = multiply4(translate4(comp.width / 2, comp.height / 2, 0), cameraView(world, zoom, focal));
+    memo.view = { camera: values, ancestors, zoom, focal, matrix };
+    return matrix;
   }
-  return multiply4(toPixels, cameraView(null, 1, focalLengthFor(comp.width, comp.height)));
-}
-
-function seenByCamera(layer: Layer): boolean {
-  'worklet';
-  return layer.type !== 'audio' && layer.type !== 'null' && layer.type !== 'camera' && layer.type !== 'adjustment';
+  return memo.flat;
 }
 
 /**
@@ -227,88 +409,99 @@ export function layerSize(scene: Scene, comp: SceneComp, layer: Layer, localTime
   }
 }
 
-function resolveEffects(layer: Layer, localTime: number, blur: number): ResolvedEffect[] {
+/** `layerSize` for a frame, from values that have been sampled already. */
+function drawnSize(scene: Scene, comp: SceneComp, layer: Layer, memo: LayerMemo, values: CurveValues, localTime: number): Size {
   'worklet';
-  const out: ResolvedEffect[] = [];
-  for (let i = 0; i < layer.effects.length; i++) {
-    const effect = layer.effects[i]!;
-    if (!effect.enabled) continue;
-    const params: Record<string, number | string> = {};
-    for (const key in effect.params) {
-      params[key] = sampleAny(effect.params[key] as Animatable<number> | Animatable<string>, localTime);
-    }
-    out.push({ id: effect.id, type: effect.type, preset: effect.preset, params });
+  if (layer.type === 'video' || layer.type === 'image') {
+    const asset = scene.assets[layer.assetId];
+    const last = memo.size;
+    if (last !== null && last.asset === asset && last.width === comp.width && last.height === comp.height) return last.size;
+    const size = mediaSize(asset, layer.fit, layer.crop, comp.width, comp.height);
+    memo.size = { asset, width: comp.width, height: comp.height, size };
+    return size;
   }
+  if (layer.type === 'shape' && !(layer.shape.kind === 'path' && layer.shape.path)) {
+    return { width: values['shape.width'] as number, height: values['shape.height'] as number };
+  }
+  return layerSize(scene, comp, layer, localTime);
+}
+
+function resolveEffects(memo: LayerMemo, localTime: number, blur: number): ResolvedEffect[] {
+  'worklet';
+  const list = memo.effects;
+  let same = memo.fxBlur === blur;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i]!;
+    const params = sampleCurves(e.params, localTime);
+    if (params === e.seen) continue;
+    e.seen = params;
+    e.value = { id: e.id, type: e.type, preset: e.preset, params };
+    same = false;
+  }
+  if (same) return memo.fx;
+  const out: ResolvedEffect[] = [];
+  for (let i = 0; i < list.length; i++) out.push(list[i]!.value!);
   if (blur > 0.05) out.push({ id: 'anim.blur', type: 'gaussianBlur', preset: null, params: { radius: blur } });
+  memo.fx = out;
+  memo.fxBlur = blur;
   return out;
 }
 
-function resolveMasks(layer: Layer, localTime: number): ResolvedMask[] {
+function resolveMasks(memo: LayerMemo, localTime: number): ResolvedMask[] {
   'worklet';
-  const out: ResolvedMask[] = [];
-  for (let i = 0; i < layer.masks.length; i++) {
-    const mask = layer.masks[i]!;
-    if (!mask.enabled) continue;
-    out.push({
+  const list = memo.masks;
+  let same = true;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i]!;
+    const v = sampleCurves(m.shape, localTime) as Record<string, number>;
+    if (v === m.seen) continue;
+    m.seen = v;
+    const mask = m.mask;
+    m.value = {
       id: mask.id,
       kind: mask.kind,
       mode: mask.mode,
       inverted: mask.inverted,
-      x: sampleNumber(mask.x, localTime),
-      y: sampleNumber(mask.y, localTime),
-      width: Math.max(0, sampleNumber(mask.width, localTime)),
-      height: Math.max(0, sampleNumber(mask.height, localTime)),
-      rotation: sampleNumber(mask.rotation, localTime),
-      cornerRadius: Math.max(0, sampleNumber(mask.cornerRadius, localTime)),
-      feather: Math.max(0, sampleNumber(mask.feather, localTime)),
-      opacity: Math.min(1, Math.max(0, sampleNumber(mask.opacity, localTime))),
+      x: v.x!,
+      y: v.y!,
+      width: Math.max(0, v.width!),
+      height: Math.max(0, v.height!),
+      rotation: v.rotation!,
+      cornerRadius: Math.max(0, v.cornerRadius!),
+      feather: Math.max(0, v.feather!),
+      opacity: Math.min(1, Math.max(0, v.opacity!)),
       path: mask.path,
-    });
+    };
+    same = false;
   }
+  if (same) return memo.resolvedMasks;
+  const out: ResolvedMask[] = [];
+  for (let i = 0; i < list.length; i++) out.push(list[i]!.value!);
+  memo.resolvedMasks = out;
   return out;
 }
 
-function resolveValues(layer: Layer, localTime: number, wipe: number): Record<string, number | string> {
+function resolveValues(layer: Layer, memo: LayerMemo, localTime: number, wipe: number): CurveValues {
   'worklet';
-  if (layer.type === 'text') {
-    const text = layer.text;
-    return {
-      'anim.wipe': wipe,
-      'text.fontSize': sampleNumber(text.fontSize, localTime),
-      'text.color': sampleColor(text.color, localTime),
-      'text.letterSpacing': sampleNumber(text.letterSpacing, localTime),
-      'text.strokeColor': sampleColor(text.strokeColor, localTime),
-      'text.strokeWidth': sampleNumber(text.strokeWidth, localTime),
-    };
+  const v = sampleCurves(memo.content, localTime);
+  if (v !== memo.contentSeen) {
+    // First time this object is handed out. Overshooting curves can leave the allowed range.
+    memo.contentSeen = v;
+    if (layer.type === 'shape') {
+      v['shape.width'] = Math.max(0, v['shape.width'] as number);
+      v['shape.height'] = Math.max(0, v['shape.height'] as number);
+      v['shape.cornerRadius'] = Math.max(0, v['shape.cornerRadius'] as number);
+      v['stroke.width'] = Math.max(0, v['stroke.width'] as number);
+    }
   }
-  if (layer.type === 'shape') {
-    const shape = layer.shape;
-    const fill = layer.fill;
-    const stroke = layer.stroke;
-    return {
-      'anim.wipe': wipe,
-      'shape.width': Math.max(0, sampleNumber(shape.width, localTime)),
-      'shape.height': Math.max(0, sampleNumber(shape.height, localTime)),
-      'shape.cornerRadius': Math.max(0, sampleNumber(shape.cornerRadius, localTime)),
-      'shape.points': sampleNumber(shape.points, localTime),
-      'shape.innerRadius': sampleNumber(shape.innerRadius, localTime),
-      'fill.color': sampleColor(fill.color, localTime),
-      'fill.color2': sampleColor(fill.color2, localTime),
-      'fill.angle': sampleNumber(fill.angle, localTime),
-      'stroke.color': sampleColor(stroke.color, localTime),
-      'stroke.width': Math.max(0, sampleNumber(stroke.width, localTime)),
-      'stroke.trimStart': sampleNumber(stroke.trimStart, localTime),
-      'stroke.trimEnd': sampleNumber(stroke.trimEnd, localTime),
-    };
-  }
-  return { 'anim.wipe': wipe };
+  return wipe === 1 ? v : { ...v, 'anim.wipe': wipe };
 }
 
 /** The transition running on a layer at `time`, if any. Ranges tell where; compileScene widened them. */
 function transitionAt(comp: SceneComp, layer: Layer, time: number): DrawLayer['transition'] {
   'worklet';
   const range = comp.ranges[layer.id];
-  if (!range) return null;
+  if (!range || (range.start === layer.start && !layer.transition)) return null;
   const layerEnd = layer.start + layer.duration;
   const after = range.end - layerEnd;
   if (after > 1e-9 && layer.transition && time >= layerEnd - after - TIME_EPS) {
@@ -334,34 +527,51 @@ function transitionAt(comp: SceneComp, layer: Layer, time: number): DrawLayer['t
 function deltaAt(comp: SceneComp, layer: Layer, localTime: number) {
   'worklet';
   const a = layer.animations;
+  if (a.in === null && a.out === null && a.combo === null) return null;
   const range = comp.ranges[layer.id];
-  if (!range || (a.in === null && a.out === null && a.combo === null)) return null;
+  if (!range) return null;
+  // Between entrance and exit the layer is untouched.
+  if (
+    a.combo === null &&
+    localTime >= (a.in === null ? 0 : a.in.duration) &&
+    localTime <= layer.duration - (a.out === null ? 0 : a.out.duration)
+  ) {
+    return null;
+  }
   const skipIn = range.start < layer.start - 1e-9;
   const skipOut = range.end > layer.start + layer.duration + 1e-9;
   return clipAnimationDelta(layer, localTime, comp, skipIn, skipOut);
 }
 
-/** Layer space → composition px, given the view this layer is seen through. Mutates `values`. */
+/** Layer space → composition px, given the view this layer is seen through. */
 function placeLayer(
   comp: SceneComp,
   layer: Layer,
   time: number,
   view: Matrix4,
-  values: TransformValues,
   delta: ReturnType<typeof neutralDelta> | null,
   overrides: LiveOverrides | null,
 ): Matrix4 {
   'worklet';
-  if (delta) {
-    values.scaleX *= delta.scaleX;
-    values.scaleY *= delta.scaleY;
-    values.rotation += delta.rotation;
-  }
-  let m = composeTransform(values);
+  const local = time - layer.start;
   const ancestors = ancestorMatrix(comp, layer, time, overrides);
+  if (delta === null) {
+    const own = ownMatrix(layer, local, overrides);
+    const memo = layerMemo(layer);
+    const last = memo.placed;
+    if (last !== null && last.own === own && last.ancestors === ancestors && last.view === view) return last.matrix;
+    const matrix = multiply4(view, ancestors === null ? own : multiply4(ancestors, own));
+    memo.placed = { own, ancestors, view, matrix };
+    return matrix;
+  }
+  const values = transformAt(layer, local, overrides);
+  values.scaleX *= delta.scaleX;
+  values.scaleY *= delta.scaleY;
+  values.rotation += delta.rotation;
+  let m = composeTransform(values);
   if (ancestors !== null) m = multiply4(ancestors, m);
   // The offset is applied outside the parents, so a slide always clears the frame.
-  if (delta && (delta.x !== 0 || delta.y !== 0)) m = multiply4(translate4(delta.x, delta.y, 0), m);
+  if (delta.x !== 0 || delta.y !== 0) m = multiply4(translate4(delta.x, delta.y, 0), m);
   return multiply4(view, m);
 }
 
@@ -375,10 +585,13 @@ function drawLayer(
 ): DrawLayer {
   'worklet';
   const localTime = time - layer.start;
-  const values = transformAt(layer, localTime, overrides);
+  const memo = layerMemo(layer);
   const delta = deltaAt(comp, layer, localTime);
-  const opacity = Math.min(1, Math.max(0, values.opacity)) * (delta ? Math.min(1, Math.max(0, delta.opacity)) : 1);
-  const size = layerSize(scene, comp, layer, localTime);
+  const live = overrides ? overrides[layer.id] : undefined;
+  const alpha = live?.opacity ?? (sampleCurves(memo.transform, localTime).opacity as number);
+  const opacity = Math.min(1, Math.max(0, alpha)) * (delta ? Math.min(1, Math.max(0, delta.opacity)) : 1);
+  const values = resolveValues(layer, memo, localTime, delta ? delta.wipe : 1);
+  const size = drawnSize(scene, comp, layer, memo, values, localTime);
   let sourceTime = 0;
   if (layer.type === 'video') {
     sourceTime = clampedSourceTime(layer, localTime);
@@ -391,14 +604,14 @@ function drawLayer(
     layer,
     localTime,
     sourceTime,
-    matrix: placeLayer(comp, layer, time, view, values, delta, overrides),
+    matrix: placeLayer(comp, layer, time, view, delta, overrides),
     width: size.width,
     height: size.height,
     opacity,
-    effects: resolveEffects(layer, localTime, delta ? delta.blur : 0),
-    masks: resolveMasks(layer, localTime),
+    effects: resolveEffects(memo, localTime, delta ? delta.blur : 0),
+    masks: resolveMasks(memo, localTime),
     matte: layer.matte,
-    values: resolveValues(layer, localTime, delta ? delta.wipe : 1),
+    values,
     transition: transitionAt(comp, layer, time),
   };
 }
@@ -410,14 +623,12 @@ export function evaluateScene(scene: Scene, compId: ID, time: number, overrides:
   const out: DrawLayer[] = [];
   if (!comp) return out;
   const t = frameTime(scene, comp, time);
+  const { items, flat } = compMemo(comp);
   const cameraSpace = viewMatrix(comp, t, overrides, true);
-  const flat = viewMatrix(comp, t, overrides, false);
-  for (let i = 0; i < comp.order.length; i++) {
-    const id = comp.order[i]!;
-    if (!isActive(comp, id, t)) continue;
-    const layer = comp.layers[id];
-    if (!layer || layer.type === 'camera' || layer.type === 'audio' || layer.type === 'null') continue;
-    const draw = drawLayer(scene, comp, layer, t, seenByCamera(layer) ? cameraSpace : flat, overrides);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (!(t >= item.from && t < item.until)) continue;
+    const draw = drawLayer(scene, comp, item.layer, t, item.seen ? cameraSpace : flat, overrides);
     if (isInFront(draw.matrix, draw.width, draw.height)) out.push(draw);
   }
   return out;
@@ -463,7 +674,7 @@ export function layerMatrix(
   const local = t - layer.start;
   const delta = isActive(comp, layerId, t) ? deltaAt(comp, layer, local) : null;
   const view = viewMatrix(comp, t, overrides, seenByCamera(layer));
-  return placeLayer(comp, layer, t, view, transformAt(layer, local, overrides), delta, overrides);
+  return placeLayer(comp, layer, t, view, delta, overrides);
 }
 
 /**

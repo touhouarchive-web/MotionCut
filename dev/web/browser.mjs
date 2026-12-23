@@ -56,6 +56,9 @@ export async function serve(dir) {
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
 }
 
+/** Edge to edge on Android: room for the status bar and the gesture bar, dp. */
+const INSETS = { top: 34, topMax: 34, bottom: 22, bottomMax: 22 };
+
 /** A phone-sized page of the app. `log` collects console errors and page errors. */
 export async function openApp({ dir = '/tmp/mc-web', width = 392, height = 850, scale = 2 } = {}) {
   const { chromium } = loadPlaywright();
@@ -69,6 +72,8 @@ export async function openApp({ dir = '/tmp/mc-web', width = 392, height = 850, 
     hasTouch: true,
   });
   const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: INSETS });
   const log = [];
   page.on('console', (m) => {
     if (m.type() !== 'error' && m.type() !== 'warning') return;

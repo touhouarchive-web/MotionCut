@@ -3,18 +3,22 @@ import { StyleSheet, View } from 'react-native';
 
 import { listAnimatable, getAnimatable } from '@/engine/propertyPath';
 import type { PropertyPath } from '@/engine/types';
-import { Button, Chip, EasingPanel } from '@/ui';
+import { Button, Chip, EasingPanel, toast } from '@/ui';
 import { usePlayback } from '@/media/PlaybackProvider';
 
 import { toggleKeyframeAtPlayhead } from '../Dock/keyframes';
 import { useLayer } from '../state/hooks';
 import { Hint, type PanelProps, TileRow } from './parts';
 
+/** Heading and presets of the easing panel: on a small phone the graph gives way, so that the presets stay in sight. */
+const AROUND_GRAPH = 132;
+
 /** Graph of the movement between the two keyframes around the playhead. */
 export function GraphsPanel({ layerId }: PanelProps) {
   const layer = useLayer(layerId);
   const playback = usePlayback();
   const [only, setOnly] = useState<PropertyPath | null>(null);
+  const [room, setRoom] = useState(0);
   if (!layer) return null;
 
   const animated = listAnimatable(layer).filter((p) => (getAnimatable(layer, p.path)?.keyframes.length ?? 0) > 0);
@@ -28,7 +32,9 @@ export function GraphsPanel({ layerId }: PanelProps) {
         <Button
           label={animated.length > 0 ? 'Add or remove keyframe here' : 'Add keyframe here'}
           icon="lucide:diamond-plus"
-          onPress={() => toggleKeyframeAtPlayhead(layer.id, playback.getTime())}
+          onPress={() => {
+            if (toggleKeyframeAtPlayhead(layer.id, playback.getTime()) === 'outside') toast('Move the playhead over the clip first');
+          }}
         />
       </View>
     );
@@ -42,8 +48,8 @@ export function GraphsPanel({ layerId }: PanelProps) {
           <Chip key={p.path} label={p.label} selected={chosen?.path === p.path} onPress={() => setOnly(p.path)} />
         ))}
       </TileRow>
-      <View style={styles.graph}>
-        <EasingPanel layerId={layer.id} paths={chosen ? [chosen.path] : animated.map((p) => p.path)} graphHeight={150} />
+      <View style={styles.graph} onLayout={(e) => setRoom(e.nativeEvent.layout.height)}>
+        <EasingPanel layerId={layer.id} paths={chosen ? [chosen.path] : animated.map((p) => p.path)} graphHeight={Math.min(170, Math.max(104, room - AROUND_GRAPH))} />
       </View>
     </View>
   );

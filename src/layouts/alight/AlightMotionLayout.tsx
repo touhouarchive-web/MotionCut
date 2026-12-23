@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { groupOf } from '@/engine/selectors';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
-import { ErrorBoundary, useBackHandler, useTheme } from '@/ui';
+import { ErrorBoundary, useBackHandler, useTheme, useToastPlace } from '@/ui';
 
 import { AddButton } from './AddButton';
 import { AddDrawer } from './AddDrawer/AddDrawer';
@@ -66,15 +66,19 @@ export function AlightMotionLayout({ onClose, onExport }: AlightMotionLayoutProp
     // Nothing that belongs to a selected layer outlives its selection, and the drawer makes way for one.
     if (ids.length === 0) {
       ui.closeSection();
-    } else if (ui.addOpen) {
-      ui.closeAdd();
+    } else {
+      if (ui.addOpen) ui.closeAdd();
+      if (ui.settingsOpen) ui.setSettingsOpen(false);
     }
   }, [ids.length]);
 
   const timelineTop = insets.top + zone.top + zone.canvas + zone.transport;
+  // At the lower edge of the canvas: further down they would cover the buttons one is about to press.
+  useToastPlace(fullscreen ? null : height - timelineTop + zone.transport + 8);
   return (
     <View style={[styles.root, { backgroundColor: theme.surface }]} onLayout={onLayout} testID="alight-layout">
-      <View style={[styles.column, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      {/* The rows run on behind the gesture bar; full screen keeps clear of it. */}
+      <View style={[styles.column, { paddingTop: insets.top, paddingBottom: fullscreen ? insets.bottom : 0 }]}>
         {fullscreen ? null : <TopBar state={state} height={zone.top} width={width} onLeave={() => leave(onClose)} onExport={onExport} />}
         {/* The canvas keeps its place in the tree, so full screen doesn't restart it. */}
         <View key="canvas" style={fullscreen ? styles.fill : { height: zone.canvas }}>
@@ -91,7 +95,7 @@ export function AlightMotionLayout({ onClose, onExport }: AlightMotionLayoutProp
         {fullscreen ? null : (
           <Animated.View key="stack" style={styles.fill} entering={FadeIn.duration(150)} exiting={FadeOut.duration(100)}>
             <ErrorBoundary name="Layers">
-              <LayerStack focus={docked ? layer.id : null} />
+              <LayerStack focus={docked ? layer.id : null} bottomInset={insets.bottom} />
             </ErrorBoundary>
           </Animated.View>
         )}
@@ -146,20 +150,28 @@ function leave(onClose: () => void): void {
 }
 
 /**
- * Hardware back, the most recently opened surface first. Sections, the drawer
- * and the browser look after themselves; the project closes last, and that
- * part belongs to the editor screen.
+ * Hardware back. One handler goes by what is open instead of by what opened
+ * last: a new text layer is selected and shows its section in the same moment,
+ * and a stroke selects its layer while drawing goes on. The menus, the drawer
+ * and the browser open on top of all this and look after themselves; the
+ * project closes last, and that part belongs to the editor screen.
  */
 function useBackNavigation(onClose: () => void, selected: boolean): void {
   const inGroup = useProjectStore((s) => s.project !== null && s.activeCompId !== s.project.rootCompId);
   const picking = useAlightUi((s) => s.picking);
   const fullscreen = useEditorStore((s) => s.fullscreen);
   const drawing = useEditorStore((s) => s.drawMode !== null);
-  useBackHandler(inGroup, () => leave(onClose));
-  useBackHandler(selected, () => useEditorStore.getState().select(null));
-  useBackHandler(picking, () => useAlightUi.getState().setPicking(false));
-  useBackHandler(fullscreen, () => useEditorStore.getState().toggle('fullscreen'));
-  useBackHandler(drawing, () => useEditorStore.getState().setDrawMode(null));
+  useBackHandler(selected || inGroup || picking || fullscreen || drawing, () => {
+    const editor = useEditorStore.getState();
+    const ui = useAlightUi.getState();
+    if (drawing) editor.setDrawMode(null);
+    else if (fullscreen) editor.toggle('fullscreen');
+    else if (picking) ui.setPicking(false);
+    else if (selected && ui.curve) ui.setCurve(false);
+    else if (selected && ui.section !== null) ui.closeSection();
+    else if (selected) editor.select(null);
+    else leave(onClose);
+  });
 }
 
 const styles = StyleSheet.create({

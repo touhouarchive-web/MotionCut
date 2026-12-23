@@ -10,7 +10,7 @@ import { parseNumber, promptText, toast, tokens, Txt, useTheme } from '@/ui';
 import { LiveText } from '@/ui/timeline/LiveText';
 import { isInitialRun } from '@/ui/timeline/refs';
 
-import { isLocked } from '../common/actions';
+import { isLocked, moveAnchor } from '../common/actions';
 import { getLayer, useCompSize } from '../common/project';
 import { fromShown, type PadBox, type PadDef, type PadGroup, shownText, toShown, unitOf } from './padModes';
 
@@ -77,6 +77,11 @@ function ValueBox({ layer, box, active, linked, onActivate }: BoxProps) {
     }
     const at = getTime();
     const value = fromShown(key, shown, canvas);
+    if (key === 'anchorX' || key === 'anchorY') {
+      const old = transformAt(now, at - now.start, null);
+      moveAnchor(layer.id, key === 'anchorX' ? value : old.anchorX, key === 'anchorY' ? value : old.anchorY, at);
+      return;
+    }
     const values: Record<string, number> = { [`transform.${key}`]: value };
     if (linked && (key === 'scaleX' || key === 'scaleY')) {
       const other: TransformKey = key === 'scaleX' ? 'scaleY' : 'scaleX';

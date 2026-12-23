@@ -25,7 +25,7 @@ export type SectionId =
   | 'animations'
   | 'layer';
 
-export type SectionDef = { id: SectionId; title: string; icon: string };
+type SectionDef = { id: SectionId; title: string; icon: string };
 
 export const SECTIONS: Record<SectionId, SectionDef> = {
   transform: { id: 'transform', title: 'Move & Transform', icon: 'lucide:move' },

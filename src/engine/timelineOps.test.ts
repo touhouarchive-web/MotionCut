@@ -40,6 +40,47 @@ function story() {
 }
 const starts = (p: Project, ...ids: ID[]) => ids.map((id) => Math.round(get(p, id).start * 1000) / 1000);
 
+describe('keyframes that belong together', () => {
+  const at = (p: Project, id: ID, key: 'x' | 'y' | 'z' | 'anchorX', t: number) => sampleNumber(get(p, id).transform[key], t);
+  const set = (p: Project, id: ID, values: Record<string, number>, t: number) => ops.setProperties(p, root(p), id, values, t);
+
+  it('gives an animated Y a keyframe where X gets one, without changing its motion', () => {
+    const p = project();
+    const id = shape(p, 0, 4);
+    set(p, id, { 'transform.y': 0 }, 0);
+    ops.toggleKeyframe(p, root(p), id, ['transform.x', 'transform.y'], 0);
+    set(p, id, { 'transform.x': 0, 'transform.y': 100 }, 2);
+    ops.setSegmentEasing(p, root(p), id, ['transform.x', 'transform.y'], 1, { type: 'bezier', p: [0.6, 0, 0.2, 1] });
+    const before = [0.3, 0.8, 1.2, 1.7].map((t) => at(p, id, 'y', t));
+    set(p, id, { 'transform.x': 50 }, 1);
+    const { x, y, z } = get(p, id).transform;
+    expect(x.keyframes.map((k) => k.time)).toEqual([0, 1, 2]);
+    expect(y.keyframes.map((k) => k.time)).toEqual([0, 1, 2]);
+    expect(z.keyframes).toEqual([]);
+    [0.3, 0.8, 1.2, 1.7].forEach((t, i) => expect(at(p, id, 'y', t)).toBeCloseTo(before[i]!, 1));
+    ok(p);
+  });
+
+  it('moves the whole path along with a pivot that has no keyframes', () => {
+    const p = project();
+    const id = shape(p, 0, 4);
+    ops.toggleKeyframe(p, root(p), id, ['transform.x', 'transform.y'], 0);
+    set(p, id, { 'transform.x': 300, 'transform.y': 0 }, 2);
+    set(p, id, { 'transform.anchorX': 40, 'transform.anchorY': 0, 'transform.x': 190, 'transform.y': 0 }, 1);
+    const { x, anchorX } = get(p, id).transform;
+    expect(anchorX.value).toBe(40);
+    expect(x.keyframes.map((k) => [k.time, k.value])).toEqual([[0, 40], [2, 340]]);
+  });
+
+  it('keeps the picture in place at every keyframe of an animated pivot', () => {
+    const p = project();
+    const id = shape(p, 0, 4);
+    ops.toggleKeyframe(p, root(p), id, ['transform.anchorX', 'transform.anchorY'], 0);
+    set(p, id, { 'transform.anchorX': 80, 'transform.anchorY': 0, 'transform.x': 80, 'transform.y': 0 }, 2);
+    for (const t of [0, 0.7, 2, 3]) expect(at(p, id, 'x', t) - at(p, id, 'anchorX', t)).toBeCloseTo(0);
+  });
+});
+
 describe('adding layers', () => {
   it('appends to the storyline, else makes a track on top', () => {
     const { p, a, b, c, oa, ob } = story();
@@ -47,6 +88,15 @@ describe('adding layers', () => {
     expect(spans(primaryOf(p))).toEqual([[0, 4], [4, 6], [6, 9]]);
     expect(get(p, oa).trackId).not.toBe(get(p, ob).trackId);
     ok(p);
+  });
+
+  it('starts the first layer of an empty composition at 0, wherever the playhead was left', () => {
+    const p = project();
+    const first = shape(p, F, 2);
+    expect(get(p, first).start).toBe(0);
+    expect(get(p, shape(p, F, 2)).start).toBeCloseTo(F);
+    const q = project();
+    expect(get(q, ops.pasteLayers(q, root(q), [cloneJson(get(p, first))], F)[0]!).start).toBe(0);
   });
 
   it('inserts at the nearest cut and pushes later clips with their overlays', () => {
@@ -908,6 +958,15 @@ describe('groups', () => {
 });
 
 describe('copies', () => {
+  it('counts on when a copy is copied', () => {
+    const p = project();
+    const a = shape(p, 0, 2);
+    const [b] = ops.duplicateLayers(p, root(p), [a]);
+    const [c] = ops.duplicateLayers(p, root(p), [b!]);
+    const { name } = get(p, a);
+    expect([get(p, b!).name, get(p, c!).name]).toEqual([`${name} 2`, `${name} 3`]);
+  });
+
   it('duplicates after itself on the storyline, above elsewhere, with links between copies', () => {
     const { p, a, b, oa } = story();
     ops.setTransition(p, root(p), a, { type: 'blur', duration: 1 });

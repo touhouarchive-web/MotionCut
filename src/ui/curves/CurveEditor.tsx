@@ -134,6 +134,9 @@ export const CurveEditor = memo(function CurveEditor({
   const from = useSharedValue<number[]>([]);
   const fromRange = useSharedValue<YRange>({ lo: 0, hi: 1 });
   const moved = useSharedValue(false);
+  /** Where the finger landed: the gesture counts only from where it was recognised, a little further on. */
+  const downX = useSharedValue(0);
+  const downY = useSharedValue(0);
   const gesture = useMemo(() => {
     return Gesture.Pan()
       .enabled(editable)
@@ -159,6 +162,8 @@ export const CurveEditor = memo(function CurveEditor({
           return;
         }
         activeHandle.value = hit;
+        downX.value = touch.x;
+        downY.value = touch.y;
       })
       .onStart(() => {
         from.value = [...handles.value];
@@ -172,8 +177,8 @@ export const CurveEditor = memo(function CurveEditor({
         const next = dragHandle({
           from: from.value,
           handle: activeHandle.value,
-          dx: e.translationX,
-          dy: e.translationY,
+          dx: e.x - downX.value,
+          dy: e.y - downY.value,
           plot,
           range: fromRange.value,
         });
@@ -189,7 +194,7 @@ export const CurveEditor = memo(function CurveEditor({
         moved.value = false;
         scheduleOnRN(end, handles.value as BezierTuple);
       });
-  }, [editable, plot, activeHandle, handles, range, from, fromRange, moved, begin, push, end]);
+  }, [editable, plot, activeHandle, handles, range, from, fromRange, moved, downX, downY, begin, push, end]);
 
   return (
     <View>

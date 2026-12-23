@@ -23,7 +23,7 @@ export const STYLE_PARTS: { id: StylePart; label: string; icon: string }[] = [
 ];
 export const ALL_PARTS: StylePart[] = STYLE_PARTS.map((p) => p.id);
 /** What a saved preset carries: the look, but not where the layer is. */
-export const LOOK_PARTS: StylePart[] = ALL_PARTS.filter((p) => p !== 'transform' && p !== 'masks');
+const LOOK_PARTS: StylePart[] = ALL_PARTS.filter((p) => p !== 'transform' && p !== 'masks');
 
 /** The parts a layer has something to give for. */
 export function partsOf(layer: Layer): StylePart[] {

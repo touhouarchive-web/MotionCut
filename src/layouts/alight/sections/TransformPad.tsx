@@ -19,6 +19,8 @@ import { dialTurn, type PadDef, type PadGroup, swipe } from './padModes';
 type Props = { layer: Layer; def: PadDef; group: PadGroup; linked: boolean; children?: ReactNode };
 
 const DIAL = 96;
+/** So close to the middle of the dial a finger has no clear angle, dp. */
+const HUB = 10;
 
 /**
  * The swipe area. The picture follows the finger on the UI thread through
@@ -35,6 +37,9 @@ export const TransformPad = memo(function TransformPad({ layer, def, group, link
   const base = useSharedValue<TransformValues | null>(null);
   const last = useSharedValue<Partial<Record<TransformKey, number>> | null>(null);
   const angle = useSharedValue(0);
+  /** Where the finger landed. The gesture itself only counts from where it was recognised. */
+  const landed = useSharedValue({ x: 0, y: 0 });
+  const travel = useSharedValue({ x: 0, y: 0 });
   const centre = useSharedValue({ x: 0, y: 0 });
   const usesDial = def.id === 'rotate' && group === 0;
   const { id: mode } = def;
@@ -55,6 +60,10 @@ export const TransformPad = memo(function TransformPad({ layer, def, group, link
     () =>
       Gesture.Pan()
         .minDistance(2)
+        .maxPointers(1)
+        .onBegin((e) => {
+          landed.value = { x: e.x, y: e.y };
+        })
         .onStart((e) => {
           if (locked) {
             scheduleOnRN(explain);
@@ -63,15 +72,20 @@ export const TransformPad = memo(function TransformPad({ layer, def, group, link
           scheduleOnRN(pause);
           base.value = transformAt(layer, time.value - layer.start, overrides.value);
           last.value = null;
-          angle.value = Math.atan2(e.y - centre.value.y, e.x - centre.value.x);
+          const from = landed.value;
+          travel.value = { x: e.x - from.x, y: e.y - from.y };
+          angle.value = Math.atan2(from.y - centre.value.y, from.x - centre.value.x);
         })
         .onUpdate((e) => {
           const from = base.value;
           if (from === null) return;
           let values: Partial<Record<TransformKey, number>>;
           if (usesDial) {
-            const now = Math.atan2(e.y - centre.value.y, e.x - centre.value.x);
-            const rotation = dialTurn(from.rotation, angle.value, now);
+            const dx = e.x - centre.value.x;
+            const dy = e.y - centre.value.y;
+            const now = Math.atan2(dy, dx);
+            // Across the hub the angle flips to the other side, which is no turn.
+            const rotation = Math.hypot(dx, dy) < HUB ? from.rotation : dialTurn(from.rotation, angle.value, now);
             base.value = { ...from, rotation };
             angle.value = now;
             // Within two degrees of an upright angle it holds.
@@ -80,7 +94,7 @@ export const TransformPad = memo(function TransformPad({ layer, def, group, link
             const before = last.value?.rotation;
             if (values.rotation === upright && before !== upright) scheduleOnRN(haptics.tick);
           } else {
-            values = swipe(mode, group, from, e.translationX, e.translationY, pxPerDp, linked);
+            values = swipe(mode, group, from, travel.value.x + e.translationX, travel.value.y + e.translationY, pxPerDp, linked);
           }
           last.value = values;
           writeOverrides(overrides, drawTick, layer.id, values);
@@ -91,7 +105,7 @@ export const TransformPad = memo(function TransformPad({ layer, def, group, link
           last.value = null;
           if (values !== null) scheduleOnRN(commit, values);
         }),
-    [angle, base, centre, commit, drawTick, explain, group, last, layer, linked, locked, mode, overrides, pause, pxPerDp, time, usesDial],
+    [angle, base, centre, commit, drawTick, explain, group, landed, last, layer, linked, locked, mode, overrides, pause, pxPerDp, time, travel, usesDial],
   );
 
   return (
@@ -160,7 +174,7 @@ const styles = StyleSheet.create({
   bottomLeft: { left: 8, bottom: 8, borderLeftWidth: 1.5, borderBottomWidth: 1.5 },
   bottomRight: { right: 8, bottom: 8, borderRightWidth: 1.5, borderBottomWidth: 1.5 },
   hint: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 26, paddingTop: 14 },
-  hintAbove: { bottom: undefined, top: 44, paddingTop: 0 },
+  hintAbove: { bottom: 'auto', top: 46, height: 24, paddingTop: 0 },
   dialBox: { ...StyleSheet.absoluteFill, top: 28, alignItems: 'center', justifyContent: 'center' },
   dial: { width: DIAL, height: DIAL, borderRadius: DIAL / 2, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   tickArm: { position: 'absolute', width: DIAL - 6, height: DIAL - 6, alignItems: 'center' },

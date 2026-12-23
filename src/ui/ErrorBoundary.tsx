@@ -1,6 +1,7 @@
 import type { ErrorInfo } from 'react';
+import { setStringAsync } from 'expo-clipboard';
 import { Component } from 'react';
-import { Clipboard, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button } from './Button';
 import { Icon } from './Icon';
@@ -41,8 +42,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, State> {
       error?.stack ?? error?.message ?? '',
       componentStack,
     ].join('\n');
-    Clipboard.setString(details);
-    this.setState({ copied: true });
+    setStringAsync(details).then(() => this.setState({ copied: true })).catch(() => undefined);
   };
 
   override render() {

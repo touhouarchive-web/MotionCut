@@ -25,11 +25,13 @@ export type ToastEntry = ToastOptions & { id: number; message: string };
 type OverlayState = {
   dialogs: DialogEntry[];
   toast: ToastEntry | null;
+  /** Distance of toasts from the bottom of the screen; null = just above the bottom bar. */
+  toastBottom: number | null;
   picker: (ColorPickerRequest & { id: number }) | null;
 };
 
 /** What <UIHosts/> shows. Everything outside React talks to it through here. */
-export const useOverlayStore = create<OverlayState>(() => ({ dialogs: [], toast: null, picker: null }));
+export const useOverlayStore = create<OverlayState>(() => ({ dialogs: [], toast: null, toastBottom: null, picker: null }));
 
 let nextId = 1;
 export const overlayId = () => nextId++;

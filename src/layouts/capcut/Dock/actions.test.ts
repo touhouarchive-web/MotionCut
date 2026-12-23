@@ -227,6 +227,8 @@ describe('adding content', () => {
     ]);
     expect(story().map((l) => l.start)).toEqual([0, 4, 7, 9]);
     expect(time).toBe(4);
+    // Not the last one, which may be far outside the screen.
+    expect(editor().selectedLayerIds).toEqual([]);
     useHistoryStore.getState().undo();
     expect(story()).toHaveLength(2);
     expect(Object.keys(store().project!.assets)).toHaveLength(2);
@@ -246,6 +248,16 @@ describe('adding content', () => {
     await addClips(playback);
     expect(toast).toHaveBeenLastCalledWith('Storage is full', { kind: 'error' });
     expect(useCapCutUi.getState().busy).toBeNull();
+  });
+
+  it('says so when a layer can’t go further forward or back', async () => {
+    addMedia('image', 'primary');
+    addMedia('image', 'visual');
+    toast.mockClear();
+    await run('forward');
+    expect(toast).toHaveBeenCalledTimes(1);
+    await run('backward');
+    expect(toast).toHaveBeenCalledTimes(2);
   });
 
   it('puts an overlay on its own lane, smaller than the frame', async () => {

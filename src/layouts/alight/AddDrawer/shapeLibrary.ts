@@ -301,7 +301,7 @@ export const SHAPES: ShapeDef[] = [
 export const SHAPES_PER_PAGE = 18;
 
 /** Scales a unit path to a shape whose box is `size` px wide. */
-export function scalePath(path: VectorPath, size: number): VectorPath {
+function scalePath(path: VectorPath, size: number): VectorPath {
   const f = size / 2;
   return {
     closed: path.closed,

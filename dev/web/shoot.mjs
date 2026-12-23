@@ -1,5 +1,5 @@
 // Drives the real app in Chromium and takes screenshots for UI review.
-//   bash dev/web/build.sh && node dev/web/shoot.mjs [filter]
+//   bash dev/web/build.sh && node dev/web/shoot.mjs [part of a step name, ...]
 // Output: /tmp/mc-shots/NN-name.png, plus console errors on stdout.
 // Environment: MC_WIDTH, MC_HEIGHT (dp), MC_SHOTS (output folder), MC_WEB (build folder).
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { openApp } from './browser.mjs';
 
 const OUT = process.env.MC_SHOTS ?? '/tmp/mc-shots';
-const filter = process.argv[2] ?? '';
+const filters = (process.argv[2] ?? '').split(',').filter(Boolean);
 fs.mkdirSync(OUT, { recursive: true });
 
 const { page, log, close } = await openApp({
@@ -41,7 +41,7 @@ function report(where) {
 
 /** One step. A failing step is reported and the run goes on. */
 async function step(name, run) {
-  if (filter && !name.includes(filter) && !name.startsWith('open')) return;
+  if (filters.length && !name.startsWith('open') && !filters.some((f) => name.includes(f))) return;
   try {
     await run();
   } catch (error) {
@@ -64,6 +64,7 @@ async function use(mode) {
 }
 /** Closes whatever a failed step left open: a layout forgets its panels when it goes away. */
 async function recover() {
+  if (await label('Pause').isVisible()) await label('Pause').dispatchEvent('click', {}, { timeout: 20_000 });
   const mode = await page.evaluate(() => {
     const { editor, project, mode: modes } = globalThis.__mc;
     editor.getState().select(null);
@@ -119,7 +120,9 @@ const state = () =>
 async function switchTo(mode) {
   const before = await state();
   const other = id('alight-switch');
-  await tap((await other.isVisible()) ? other : id(`layout-switch-${mode}`));
+  const target = (await other.isVisible()) ? other : id(`layout-switch-${mode}`);
+  // Without a GPU, playback leaves the page too busy for a simulated finger, so the press is sent directly.
+  await target.dispatchEvent('click', {}, { timeout: 20_000 });
   await page.waitForTimeout(60);
   count += 1;
   await page.screenshot({ path: path.join(OUT, `${String(count).padStart(2, '0')}-switching-to-${mode}.png`) });
@@ -372,7 +375,16 @@ await step('switch inside a group', async () => {
 });
 await step('switch while playing', async () => {
   await use('alight_motion');
-  const clock = async () => Number((await page.getByText(/^\d\d:\d\d:\d\d$/).first().textContent()).split(':')[1]);
+  await deselect();
+  await settle(400);
+  // Seconds on the time chip, which is a text or a read-only field.
+  const clock = () =>
+    page.evaluate(() => {
+      const texts = [...document.querySelectorAll('input, div, span')].map((e) => e.value ?? e.textContent ?? '');
+      const chip = texts.map((t) => /^\d\d:(\d\d):\d\d$/.exec(t)).find(Boolean);
+      if (!chip) throw new Error('No time chip');
+      return Number(chip[1]);
+    });
   await tap(id('alight-play'));
   await settle(1500);
   const before = await clock();
@@ -380,7 +392,8 @@ await step('switch while playing', async () => {
   if (!(await label('Pause').isVisible())) throw new Error('Playback stopped');
   await settle(600);
   await shot('capcut-playing');
-  await tap(label('Pause'));
+  await label('Pause').dispatchEvent('click', {}, { timeout: 20_000 });
+  await settle(1500);
   await switchTo('alight_motion');
   const after = await clock();
   if (!(after >= before)) throw new Error(`The playhead jumped back from ${before} s to ${after} s`);

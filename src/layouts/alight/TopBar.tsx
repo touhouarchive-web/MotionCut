@@ -2,7 +2,6 @@ import { memo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { LayoutSwitcher } from '@/app/LayoutSwitcher';
-import { useLayoutModeStore } from '@/engine/layoutModeStore';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { IconButton, tokens, Txt, useTheme } from '@/ui';
@@ -74,7 +73,7 @@ function ProjectBar({ height, width, onLeave, onExport }: Omit<Props, 'state'>) 
       ) : (
         <Name text={projectName} onPress={renameIt.run} label={`${projectName}. Rename the project`} testID="alight-title" />
       )}
-      <LayoutSwitcher compact={width < 480} />
+      <LayoutSwitcher size={width < 480 ? 'compact' : 'regular'} />
       <IconButton icon="lucide:settings" size={22} onPress={() => setSettingsOpen(!settingsOpen)} active={settingsOpen} accessibilityLabel="Project settings" testID="alight-settings" />
       <IconButton icon="lucide:square-arrow-out-up-right" size={21} onPress={exporting.run} accessibilityLabel="Export video" testID="alight-export" />
     </Bar>
@@ -88,7 +87,6 @@ function LayerBar({ height }: { height: number }) {
   const setMenu = useAlightUi((s) => s.setMenu);
   const menu = useAlightUi((s) => s.menu);
   const setPicking = useAlightUi((s) => s.setPicking);
-  const setMode = useLayoutModeStore((s) => s.setMode);
   const renameIt = useGuarded(async () => {
     if (id) await rename(id);
   });
@@ -98,7 +96,7 @@ function LayerBar({ height }: { height: number }) {
     <Bar height={height} color={theme.surface2}>
       <IconButton icon="lucide:arrow-left" size={24} onPress={() => useEditorStore.getState().select(null)} accessibilityLabel="Back to all layers" testID="alight-deselect" />
       <Name text={title} onPress={renameIt.run} label={`${title}. Rename the layer`} testID="alight-layer-name" />
-      <IconButton icon="lucide:arrow-left-right" size={19} color={theme.textDim} onPress={() => setMode('capcut')} accessibilityLabel="Switch to the CapCut interface" testID="alight-switch" />
+      <LayoutSwitcher size="icon" />
       <IconButton icon="lucide:copy-check" size={22} onPress={() => setPicking(true)} accessibilityLabel="Select more layers" testID="alight-pick" />
       <IconButton icon="lucide:trash-2" size={22} onPress={() => remove([id])} accessibilityLabel="Delete layer" testID="alight-delete" />
       <IconButton icon="lucide:circle-ellipsis" size={25} active={menu === 'layer'} onPress={() => setMenu(menu === 'layer' ? null : 'layer')} accessibilityLabel="More for this layer" testID="alight-more" />
@@ -124,6 +122,7 @@ function SectionBar({ height }: { height: number }) {
       <Txt size="lg" numberOfLines={1} style={styles.title}>
         {section ? SECTIONS[section].title : ''}
       </Txt>
+      <LayoutSwitcher size="icon" />
     </Bar>
   );
 }
@@ -146,6 +145,7 @@ function PickBar({ height }: { height: number }) {
       <Txt size="lg" numberOfLines={1} style={styles.title}>
         {ids.length === 0 ? 'Tap layers to pick them' : ids.length === 1 ? '1 layer' : `${ids.length} layers`}
       </Txt>
+      <LayoutSwitcher size="icon" />
       <IconButton
         icon={everything ? 'lucide:list-x' : 'lucide:list-checks'}
         size={22}

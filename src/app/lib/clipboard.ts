@@ -1,9 +1,15 @@
-import { Clipboard } from 'react-native';
+import { setStringAsync } from 'expo-clipboard';
 
 import { toast } from '@/ui';
 
-/** React Native still ships its clipboard; no extra package is needed for copying text. */
+import { recordError } from './errorLog';
+
 export function copyText(text: string): void {
-  Clipboard.setString(text);
-  toast('Copied', { kind: 'success' });
+  setStringAsync(text).then(
+    () => toast('Copied', { kind: 'success' }),
+    (error: unknown) => {
+      recordError(error, 'copy');
+      toast('Copying did not work', { kind: 'error' });
+    },
+  );
 }

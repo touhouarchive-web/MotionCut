@@ -185,3 +185,67 @@ export function sampleAny(a: Animatable<number> | Animatable<string>, localTime:
     ? sampleColor(a as Animatable<string>, localTime)
     : sampleNumber(a as Animatable<number>, localTime);
 }
+
+/** Values at one instant, by property name. */
+export type CurveValues = Record<string, number | string>;
+
+/**
+ * A set of animatable values, split once into those that never change and those
+ * that do. `sampleCurves` then costs nothing at rest: before the first and after
+ * the last keyframe it returns the SAME object every time, which also tells the
+ * caller that nothing has changed. Nobody may write to the results.
+ */
+export type Curves = {
+  fixed: CurveValues;
+  keys: string[];
+  moving: (Animatable<number> | Animatable<string>)[];
+  /** Layer-local times: nothing moves before `from`, nor after `until`. */
+  from: number;
+  until: number;
+  before: CurveValues | null;
+  after: CurveValues | null;
+};
+
+function sampleMoving(c: Curves, localTime: number): CurveValues {
+  'worklet';
+  const out = { ...c.fixed };
+  for (let i = 0; i < c.keys.length; i++) out[c.keys[i]!] = sampleAny(c.moving[i]!, localTime);
+  return out;
+}
+
+export function makeCurves(source: Record<string, Animatable<number> | Animatable<string>>): Curves {
+  'worklet';
+  const c: Curves = { fixed: {}, keys: [], moving: [], from: Infinity, until: -Infinity, before: null, after: null };
+  for (const key in source) {
+    const a = source[key]!;
+    const kfs = a.keyframes;
+    const n = kfs.length;
+    const first = n === 0 ? a.value : kfs[0]!.value;
+    // Editors often key every property at once; most of those never move.
+    let moves = false;
+    for (let i = 1; i < n && !moves; i++) moves = kfs[i]!.value !== first;
+    if (!moves) {
+      c.fixed[key] = first;
+      continue;
+    }
+    c.keys.push(key);
+    c.moving.push(a);
+    c.from = Math.min(c.from, kfs[0]!.time);
+    c.until = Math.max(c.until, kfs[n - 1]!.time);
+  }
+  return c;
+}
+
+export function sampleCurves(c: Curves, localTime: number): CurveValues {
+  'worklet';
+  if (c.keys.length === 0) return c.fixed;
+  if (localTime >= c.until) {
+    if (c.after === null) c.after = sampleMoving(c, c.until);
+    return c.after;
+  }
+  if (!(localTime > c.from)) {
+    if (c.before === null) c.before = sampleMoving(c, c.from);
+    return c.before;
+  }
+  return sampleMoving(c, localTime);
+}

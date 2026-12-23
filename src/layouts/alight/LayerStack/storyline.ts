@@ -1,9 +1,9 @@
 import { layersOnTrack, primaryTrack } from '@/engine/selectors';
 import type { Composition, ID, Layer } from '@/engine/types';
 
-export type RowDrop = { targetId: ID; side: 'above' | 'below' };
+type RowDrop = { targetId: ID; side: 'above' | 'below' };
 
-export type DropPlan =
+type DropPlan =
   /** An ordinary change of what is in front. */
   | { kind: 'reorder' }
   /** Both rows are clips of the magnetic storyline: the clip changes its place in time. */

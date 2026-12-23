@@ -11,7 +11,7 @@ import { corner, line, polyline, smooth } from './paths';
  * text layers and arrives as one group, so everything in it can be opened,
  * recoloured, retimed and rewritten.
  */
-export type ElementDef = {
+type ElementDef = {
   id: string;
   label: string;
   hint: string;

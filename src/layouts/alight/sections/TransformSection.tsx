@@ -37,7 +37,7 @@ export function TransformSection({ layerId }: SectionProps) {
     <View style={styles.root}>
       <View style={styles.middle}>
         <TransformPad layer={layer} def={def} group={active} linked={linked}>
-          <Extras layer={layer} def={def} linked={linked} onLink={() => setLinked(!linked)} />
+          <Extras layer={layer} def={def} group={active} linked={linked} onLink={() => setLinked(!linked)} />
         </TransformPad>
         <View style={styles.boxes} pointerEvents="box-none">
           <ValueBoxes layer={layer} def={def} active={active} onActivate={setGroup} linked={linked} />
@@ -71,7 +71,7 @@ function ModeRail({ modes, mode, onPick }: { modes: PadDef[]; mode: PadMode; onP
             accessibilityState={{ selected: active }}
             testID={`alight-pad-${item.id}`}
           >
-            {item.icon === 'skew' ? <SkewMark color={active ? theme.accent : theme.text} /> : <Icon name={item.icon} size={23} color={active ? theme.accent : theme.text} />}
+            {item.icon === null ? <SkewMark color={active ? theme.accent : theme.text} /> : <Icon name={item.icon} size={23} color={active ? theme.accent : theme.text} />}
           </Pressable>
         );
       })}
@@ -89,10 +89,10 @@ function SkewMark({ color }: { color: string }) {
   );
 }
 
-type ExtrasProps = { layer: Layer; def: PadDef; linked: boolean; onLink: () => void };
+type ExtrasProps = { layer: Layer; def: PadDef; group: PadGroup; linked: boolean; onLink: () => void };
 
 /** Small buttons in the lower corners of the pad: quick steps that a swipe can't hit exactly. */
-function Extras({ layer, def, linked, onLink }: ExtrasProps) {
+function Extras({ layer, def, group, linked, onLink }: ExtrasProps) {
   const { getTime } = usePlayback();
   const change = (path: string, by: (v: number) => number) => changeValue(layer.id, path, by, getTime());
   if (def.id === 'scale') {
@@ -104,9 +104,10 @@ function Extras({ layer, def, linked, onLink }: ExtrasProps) {
       </View>
     );
   }
-  if (def.id === 'rotate') {
+  // The dial has the middle, so its buttons stand in the corners.
+  if (def.id === 'rotate' && group === 0) {
     return (
-      <View style={styles.extras}>
+      <View style={[styles.extras, styles.corners]}>
         <IconButton icon="lucide:rotate-ccw" size={20} onPress={() => change('transform.rotation', (v) => v - 90)} accessibilityLabel="Turn 90 degrees left" />
         <IconButton icon="lucide:rotate-cw" size={20} onPress={() => change('transform.rotation', (v) => v + 90)} accessibilityLabel="Turn 90 degrees right" />
       </View>
@@ -162,6 +163,7 @@ const styles = StyleSheet.create({
   skewDots: { position: 'absolute', left: 1, top: 1, width: 17, height: 17, borderWidth: 1, borderStyle: 'dotted', opacity: 0.8 },
   skewed: { position: 'absolute', left: 5, top: 1, width: 15, height: 17, borderWidth: 1.8, borderRadius: 1, transform: [{ skewX: '-18deg' }] },
   extras: { position: 'absolute', left: 0, right: 0, bottom: 2, flexDirection: 'row', justifyContent: 'center', gap: 14 },
+  corners: { justifyContent: 'space-between', paddingHorizontal: 14, bottom: 8 },
   pivots: { position: 'absolute', alignSelf: 'center', bottom: 4, width: 120, flexDirection: 'row', flexWrap: 'wrap' },
   pivot: { width: 40, height: 30, alignItems: 'center', justifyContent: 'center' },
   pivotDot: { width: 9, height: 9, borderRadius: 5, borderWidth: 1.5 },

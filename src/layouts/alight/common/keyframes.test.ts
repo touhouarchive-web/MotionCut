@@ -4,7 +4,7 @@ import { activeComp } from '@/engine/selectors';
 import type { ID } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 
-import { isAnimated, visibleSegments, visibleTimes } from './keyframes';
+import { goToSegment, visibleSegments, visibleTimes } from './keyframes';
 
 const store = () => useProjectStore.getState();
 const X = 'transform.x';
@@ -41,11 +41,22 @@ describe('keyframes inside a trimmed clip', () => {
     store().trimLayer(id, 'start', 1.5);
     store().trimLayer(id, 'end', 2.5);
     expect(visibleTimes(layer(), X)).toHaveLength(0);
-    expect(isAnimated(layer(), X)).toBe(true);
+    expect(visibleSegments(layer(), X)).toHaveLength(1);
   });
 
   it('forgets a property whose keyframes are all outside', () => {
     store().trimLayer(id, 'end', 0.5);
-    expect(isAnimated(layer(), X)).toBe(false);
+    expect(visibleTimes(layer(), X)).toHaveLength(0);
+    expect(visibleSegments(layer(), X)).toHaveLength(0);
+  });
+
+  it('takes the playhead to the nearest segment, and only if it is outside of all', () => {
+    const at: number[] = [];
+    const seek = (t: number) => void at.push(t);
+    expect(goToSegment(layer(), [X], 2, seek)).toBe(true);
+    expect(at).toEqual([]);
+    expect(goToSegment(layer(), ['transform.y', X], 5.5, seek)).toBe(true);
+    expect(at).toEqual([4]);
+    expect(goToSegment(layer(), ['transform.y'], 2, seek)).toBe(false);
   });
 });

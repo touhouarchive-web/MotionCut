@@ -1,6 +1,7 @@
 import { memo, useCallback } from 'react';
 import { View } from 'react-native';
 
+import { layerKeyframeTimes } from '@/engine/propertyPath';
 import type { Layer, Track } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
@@ -13,6 +14,7 @@ import {
   KeyframeDiamonds,
   MarkerDots,
   SpeedBadge,
+  useTimeline,
   WaveformStrip,
 } from '@/ui/timeline';
 
@@ -24,6 +26,13 @@ import { useAlightUi } from '../state/alightUi';
 const BAR_HEIGHT = 23;
 const BAR_TOP = (ROW_HEIGHT - BAR_HEIGHT) / 2;
 
+/** Among other rows the name matters more, so the diamonds are small and sit on the lower edge, below it. */
+const SMALL = { size: 7, align: 'bottom', height: BAR_HEIGHT + 4 } as const;
+
+/** Bar width from which a name and full-size diamonds rarely meet, px. */
+const ROOM_FOR_BOTH = 240;
+const hasInnerKeyframe = (layer: Layer) => layerKeyframeTimes(layer).some((t) => t > 0.05 && t < layer.duration - 0.05);
+
 type Props = { layer: Layer; track: Track | null; selected: boolean };
 
 /** A layer's bar: tap selects, a long press on a selected bar picks it up, its ends trim. */
@@ -33,6 +42,10 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
   // An open section shows only the keyframes that its own buttons act on.
   const paths = useAlightUi((s) => (selected && s.section !== null ? s.rail?.paths : undefined));
   const segment = useAlightUi((s) => (selected && s.curve ? s.segment : null));
+  const alone = selected && !picking;
+  const { ppsState } = useTimeline();
+  // On a short bar the keyframes would hide half of the name, which the top bar shows anyway.
+  const crowded = alone && layer.duration * ppsState < ROOM_FOR_BOTH && hasInnerKeyframe(layer);
   const storyline = useProjectStore((s) => s.project?.magnetic ?? false) && isPrimary(track);
   const hidden = !layer.visible || (track?.hidden ?? false);
 
@@ -59,6 +72,7 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
         selectedColor={picking ? theme.accent : undefined}
         highlightSegment={segment}
         label={layerTitle(layer)}
+        showLabel={!crowded}
         icon={null}
         onPress={onPress}
         onLongPress={onLongPress}
@@ -75,7 +89,7 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
             <BakeBadge layer={layer} />
           </>
         }
-        overlay={<KeyframeDiamonds layer={layer} height={BAR_HEIGHT} paths={paths} interactive={selected && !picking} />}
+        overlay={<KeyframeDiamonds layer={layer} paths={paths} interactive={alone} {...(alone ? { height: BAR_HEIGHT } : SMALL)} />}
         testID={`alight-bar-${layer.id}`}
       >
         {layer.type === 'video' || layer.type === 'image' ? <FilmStrip layer={layer} height={BAR_HEIGHT} /> : null}

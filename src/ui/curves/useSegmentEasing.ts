@@ -87,13 +87,13 @@ export function useSegmentEasing(layerId: ID, paths: readonly PropertyPath[]): S
       const store = useProjectStore.getState();
       const layer = selectLayer(store, layerId);
       if (!now.easing || !now.editable || !layer) return;
+      // X and Y of one move are one segment to the user.
       let changed = 0;
       store.beginGesture();
       for (const p of now.paths) {
-        for (const kf of (getAnimatable(layer, p)?.keyframes ?? []).slice(0, -1)) {
-          store.setKeyframeEasing(layerId, p, kf.id, now.easing);
-          changed++;
-        }
+        const keyframes = (getAnimatable(layer, p)?.keyframes ?? []).slice(0, -1);
+        for (const kf of keyframes) store.setKeyframeEasing(layerId, p, kf.id, now.easing);
+        changed = Math.max(changed, keyframes.length);
       }
       store.endGesture();
       toast(changed === 1 ? 'Curve applied to 1 segment' : `Curve applied to ${changed} segments`);

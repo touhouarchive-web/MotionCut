@@ -56,8 +56,8 @@ function Drawer({ width, height, bottomInset }: Props) {
   const head = Math.round(Math.min(60, height * 0.232));
   const Content = CONTENT[tab];
   return (
-    <View style={[styles.sheet, { paddingBottom: bottomInset, backgroundColor: theme.surface2 }]}>
-      <View style={styles.fill}>
+    <View style={[styles.sheet, { backgroundColor: theme.surface2 }]}>
+      <View style={[styles.fill, { paddingBottom: bottomInset }]}>
         <View style={[styles.tabs, { height: head }]} accessibilityRole="tablist">
           {TABS.map((item) => {
             const active = item.id === tab;
@@ -84,13 +84,13 @@ function Drawer({ width, height, bottomInset }: Props) {
           <Content key={tab} width={width - rail} height={height - head} />
         </View>
       </View>
-      <SideRail width={rail} onClose={close} />
+      <SideRail width={rail} bottomInset={bottomInset} onClose={close} />
     </View>
   );
 }
 
 /** Always there: draw by hand, draw with points, write, close. */
-function SideRail({ width, onClose }: { width: number; onClose: () => void }) {
+function SideRail({ width, bottomInset, onClose }: { width: number; bottomInset: number; onClose: () => void }) {
   const { getTime } = usePlayback();
   const openSection = useAlightUi((s) => s.openSection);
   const draw = (mode: 'freehand' | 'pen') => {
@@ -108,7 +108,7 @@ function SideRail({ width, onClose }: { width: number; onClose: () => void }) {
     openSection('editText');
   });
   return (
-    <View style={[styles.rail, { width }]}>
+    <View style={[styles.rail, { width, paddingBottom: bottomInset + 4 }]}>
       <RailButton icon="lucide:pencil-line" label="Freehand" hint="Draw on the canvas with a finger" onPress={() => draw('freehand')} testID="alight-shape-freehand" />
       <RailButton icon="lucide:pen-tool" label="Vector" hint="Place points on the canvas" onPress={() => draw('pen')} testID="alight-shape-pen" />
       <RailButton icon="lucide:type" label="Text" hint="Adds a text layer" onPress={write.run} testID="alight-object-text" />
@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
   wideTab: { flex: 1.55 },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4 },
   rule: { position: 'absolute', right: 0, top: 6, bottom: 6, width: 1, backgroundColor: '#171923' },
-  rail: { backgroundColor: BAND, paddingVertical: 4 },
+  rail: { backgroundColor: BAND, paddingTop: 4 },
   railButton: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4 },
   pressed: { opacity: 0.55 },
 });

@@ -165,16 +165,16 @@ function QuickRow({ layer, height, gap, marginBottom }: QuickProps) {
 }
 
 /** Two brackets around the playhead; the side that is cut away is dashed. */
-function CutButton({ cut: icon, onPress, label, testID }: { cut: "start" | "split" | "end"; onPress: () => void; label: string; testID: string }) {
+function CutButton({ cut, onPress, label, testID }: { cut: 'start' | 'split' | 'end'; onPress: () => void; label: string; testID: string }) {
   const theme = useTheme();
   const part = (side: 'left' | 'right') => {
-    const cut = (icon === 'start' && side === 'left') || (icon === 'end' && side === 'right');
+    const removed = (cut === 'start' && side === 'left') || (cut === 'end' && side === 'right');
     return (
       <View
         style={[
           styles.bracket,
           side === 'left' ? styles.bracketLeft : styles.bracketRight,
-          { borderColor: theme.text, borderStyle: cut ? 'dashed' : 'solid', opacity: cut ? 0.75 : 1 },
+          { borderColor: theme.text, borderStyle: removed ? 'dashed' : 'solid', opacity: removed ? 0.75 : 1 },
         ]}
       />
     );

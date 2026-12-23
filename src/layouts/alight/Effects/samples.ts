@@ -79,23 +79,37 @@ const stripes = (width = SIDE): Layer[] =>
   );
 const paper = (fill = '#F4F5F8', width = SIDE) => shape('rectangle', { w: width, h: SIDE, fill });
 const star = (fill: string, look: Look = {}) => shape('star', { w: 220, points: 9, inner: 0.62, fill, ...look });
-const checker = (width = SIDE): Layer[] => [
-  paper('#E5E5E5', width),
-  ...Array.from({ length: Math.ceil(width / 40) * 9 }, (_, i) => i)
-    .filter((i) => (Math.floor(i / 9) + (i % 9)) % 2 === 0)
-    .map((i) => shape('rectangle', { x: Math.floor(i / 9) * 40 - width / 2 + 20, y: (i % 9) * 40 - 160, w: 40, fill: '#CCCCCC' })),
-];
-/** Someone jumping, from capsules. */
-const jumper = (fill = '#1D1F2B', x = 0): Layer[] => [
-  shape('ellipse', { x: x + 6, y: -92, w: 54, h: 60, fill }),
-  shape('rectangle', { x, y: -18, w: 58, h: 112, corner: 26, fill, turn: 6 }),
-  shape('rectangle', { x: x - 52, y: -84, w: 24, h: 108, corner: 12, fill, turn: -34 }),
-  shape('rectangle', { x: x + 62, y: -78, w: 24, h: 112, corner: 12, fill, turn: 40 }),
-  shape('rectangle', { x: x - 26, y: 74, w: 28, h: 98, corner: 14, fill, turn: 16 }),
-  shape('rectangle', { x: x - 62, y: 118, w: 26, h: 70, corner: 13, fill, turn: 74 }),
-  shape('rectangle', { x: x + 32, y: 70, w: 28, h: 96, corner: 14, fill, turn: -26 }),
-  shape('rectangle', { x: x + 42, y: 126, w: 26, h: 72, corner: 13, fill, turn: 38 }),
-];
+/** The pattern that stands for "nothing here", only as tall as the picture. */
+const CHECK = 45;
+const checker = (width = SIDE, height = SIDE): Layer[] => {
+  const columns = Math.ceil(width / CHECK);
+  const rows = Math.ceil(height / CHECK);
+  const squares: Layer[] = [paper('#E5E5E5', width)];
+  for (let i = 0; i < columns * rows; i++) {
+    const column = i % columns;
+    const row = Math.floor(i / columns);
+    if ((column + row) % 2 === 0) squares.push(shape('rectangle', { x: (column + 0.5) * CHECK - width / 2, y: (row + 0.5) * CHECK - height / 2, w: CHECK, fill: '#CCCCCC' }));
+  }
+  return squares;
+};
+
+const SCREEN = '#0AA85A';
+/** A folded paper plane with its trail; `size` 1 fills a square tile. */
+const plane = (size = 1, x = 0): Layer[] => {
+  const at = (points: [number, number][]) => polyline(points.map(([px, py]): [number, number] => [x + px * size, py * size]), true);
+  const dot = (px: number, py: number, w: number) => shape('ellipse', { x: x + px * size, y: py * size, w: w * size, fill: '#FF7A59' });
+  return [
+    dot(-128, 112, 14),
+    dot(-98, 122, 14),
+    dot(-68, 116, 14),
+    dot(-42, 98, 14),
+    // Far wing, body and near wing, from dark to light.
+    shape('path', { fill: '#8D9BC4' }, at([[132, -112], [-30, 24], [-14, 104]])),
+    shape('path', { fill: '#5C6A9C' }, at([[132, -112], [-14, 104], [18, 52]])),
+    shape('path', { fill: '#FFFFFF' }, at([[132, -112], [-140, -6], [-30, 24]])),
+    shape('path', { fill: '#DCE3F7' }, at([[132, -112], [18, 52], [84, 80]])),
+  ];
+};
 
 function effect(type: EffectType, params: Record<string, number | string> = {}, preset: string | null = null): Effect {
   const made = createEffect(type, preset);
@@ -139,8 +153,8 @@ const EFFECT_SHOTS: Record<EffectType, () => Shot> = {
   chromaKey: () =>
     square((group) => [
       ...checker(),
-      having(group(jumper(), '#0AA85A'), effect('chromaKey', { color: '#0AA85A', similarity: 40 })),
-      rightOf(group(jumper(), '#0AA85A'), 0.72),
+      having(group(plane(), SCREEN), effect('chromaKey', { color: SCREEN, similarity: 40 })),
+      rightOf(group(plane(), SCREEN), 0.62),
     ]),
   colorAdjust: () => compared(landscape, effect('colorAdjust', { brightness: 14, contrast: 34, saturation: 46, temperature: 22 })),
   filter: () => compared(landscape, effect('filter', { intensity: 100 }, 'tealOrange')),
@@ -164,9 +178,9 @@ const CATEGORY_SHOTS: Record<EffectCategory, () => Shot> = {
     ),
   key: () =>
     shoot(WIDE, (group) => [
-      ...checker(540),
-      having(group(jumper('#1D1F2B', 40), '#0AA85A'), effect('chromaKey', { color: '#0AA85A' })),
-      rightOf(group(jumper('#1D1F2B', 40), '#0AA85A'), 0.56, 540),
+      ...checker(WIDE.width, WIDE.height),
+      having(group(plane(0.62), SCREEN), effect('chromaKey', { color: SCREEN })),
+      rightOf(group(plane(0.62), SCREEN), 0.52, WIDE.width),
     ]),
   stylize: () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('pixelate', { size: 22 })), 0.4, 540)]),
 };

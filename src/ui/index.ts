@@ -43,7 +43,7 @@ export { ErrorBoundary } from './ErrorBoundary';
 // Mount <UIHosts /> once, last, inside GestureHandlerRootView and PlaybackProvider.
 export { UIHosts } from './hosts/UIHosts';
 /** toast('Saved'); toast('Clip deleted', { action: { label: 'Undo', onPress } }) */
-export { toast } from './hosts/toast';
+export { toast, useToastPlace } from './hosts/toast';
 /** if (await confirm({ title: 'Delete project?', destructive: true })) ... */
 export { confirm } from './hosts/confirm';
 /** const name = await promptText({ title: 'Rename', initialValue }); null = cancelled */

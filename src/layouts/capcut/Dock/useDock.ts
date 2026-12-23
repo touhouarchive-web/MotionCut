@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
@@ -6,7 +6,7 @@ import { usePlayback } from '@/media/PlaybackProvider';
 import { haptics, usePlayheadValue } from '@/ui';
 
 import { useComp, useFps, useSelectedLayer } from '../state/hooks';
-import { useCapCutUi } from '../state/capcutUi';
+import { DOUBLE_TAP_MS, useCapCutUi } from '../state/capcutUi';
 import { runAction } from './actions';
 import {
   LAYER_TYPE_LABEL, MENUS, MULTI_TOOLS, type ResolvedTool, resolveTools, ROOT_TOOLS, type ToolContext, toolsForLayer,
@@ -76,8 +76,15 @@ export function useDock(): { view: DockView; press: (tool: ResolvedTool) => void
     return { key: 'root', back: null, groups: resolveTools(ROOT_TOOLS, context) };
   }, [layer, trackKind, locked, hidden, primaryMuted, hasPrimary, keyframeHere, clipboardCount, multi, selectedCount, menu]);
 
+  // The second tap of a double tap lands on whatever tool has just slid under the finger.
+  const changedAt = useRef(0);
+  useLayoutEffect(() => {
+    changedAt.current = Date.now();
+  }, [view.key]);
+
   const press = useCallback(
     (tool: ResolvedTool) => {
+      if (Date.now() - changedAt.current < DOUBLE_TAP_MS) return;
       haptics.tick();
       const ui = useCapCutUi.getState();
       if (tool.run.kind === 'menu') ui.openMenu(tool.run.menu);

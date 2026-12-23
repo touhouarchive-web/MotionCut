@@ -574,20 +574,26 @@ export function setMagnetic(p: Project, on: boolean): void {
 
 // ───────────────────────────── Adding layers ─────────────────────────────
 
-/** "Star", then "Star 2", "Star 3"... */
+/** "Star", then "Star 2", "Star 3"... A copy of "Star 2" is "Star 3" too. */
 function uniqueName(comp: Composition, name: string): string {
   const taken = new Set(Object.values(comp.layers).map((l) => l.name));
   if (!taken.has(name)) return name;
-  for (let i = 2; ; i++) if (!taken.has(`${name} ${i}`)) return `${name} ${i}`;
+  const counted = /^(.+) \d+$/.exec(name)?.[1];
+  const base = counted && taken.has(counted) ? counted : name;
+  for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`)) return `${base} ${i}`;
 }
 
-function validStart(p: Project, time: number | undefined): number | undefined {
-  return time === undefined || !Number.isFinite(time) ? undefined : Math.max(0, snapToFrame(time, p.fps));
+/** Start for something new. An empty composition is one frame long, so the playhead can stand on frame 1 of nothing. */
+function validStart(p: Project, comp: Composition, time: number | undefined): number | undefined {
+  if (time === undefined || !Number.isFinite(time)) return undefined;
+  const start = Math.max(0, snapToFrame(time, p.fps));
+  return start < 1.5 / p.fps && Object.keys(comp.layers).length === 0 ? 0 : start;
 }
 
 export function addLayer(p: Project, compId: ID, created: Layer, opts: AddLayerOptions = {}): ID {
   const comp = compOf(p, compId);
   if (!comp) return '';
+  const start = validStart(p, comp, opts.start);
   if (opts.duration !== undefined && opts.duration > 0) {
     const longest = isTimed(created) ? created.duration + spareLength(p, created).tail : Infinity;
     recut(created, 0, clamp(Math.max(1 / p.fps, snapToFrame(opts.duration, p.fps)), 0, longest));
@@ -598,7 +604,6 @@ export function addLayer(p: Project, compId: ID, created: Layer, opts: AddLayerO
 
   const primary = primaryTrack(comp);
   const asked = comp.tracks.find((t) => t.id === opts.trackId && trackAccepts(t, layer));
-  const start = validStart(p, opts.start);
   if (primary && fitsStoryline(layer) && (asked ? asked.id === primary.id : opts.target === 'primary')) {
     insertIntoStoryline(p, comp, primary, layer, start);
   } else {
@@ -745,7 +750,7 @@ export function duplicateLayers(p: Project, compId: ID, ids: ID[]): ID[] {
 export function pasteLayers(p: Project, compId: ID, layers: Layer[], at: number, source?: Project | null): ID[] {
   const comp = compOf(p, compId);
   if (!comp || layers.length === 0) return [];
-  const time = validStart(p, at) ?? 0;
+  const time = validStart(p, comp, at) ?? 0;
   const root = p.comps[p.rootCompId];
   const oldRoot = source?.comps[source.rootCompId];
   const copies = copyLayers(p, layers, {
@@ -1476,15 +1481,68 @@ function localFrame(p: Project, layer: Layer, time: number): number {
   return clamp(snapToFrame(time, p.fps) - layer.start, 0, layer.duration);
 }
 
+/** Values that are one control on screen. Their keyframes stay together, or one diamond would mean X here and Y there. */
+const TOGETHER: TransformKey[][] = [
+  ['x', 'y', 'z'],
+  ['rotation', 'rotationX', 'rotationY'],
+  ['scaleX', 'scaleY'],
+  ['skewX', 'skewY'],
+  ['anchorX', 'anchorY'],
+];
+const PIVOT_MOVE = /^transform\.(anchor[XY]|[xyz])$/;
+
+/** Adds a keyframe that changes nothing: it holds the value that is there and divides the curve around it. */
+function holdKeyframe(p: Project, a: AnyAnimatable, t: number): void {
+  if (findKeyframeAt(a, t, p.fps) >= 0) return;
+  const value = sampleAny(a, t);
+  const i = segmentIndexAt(a, t);
+  const from = a.keyframes[i];
+  const to = a.keyframes[i + 1];
+  let easing: Easing = { type: 'linear' };
+  if (from && to) {
+    const halves = splitEasing(cloneJson(from.easing), (t - from.time) / (to.time - from.time));
+    from.easing = halves[0];
+    easing = halves[1];
+  }
+  a.keyframes.push(newKeyframe(t, value, easing));
+  tidyKeyframes(a, p.fps);
+}
+
+/**
+ * A pivot that moves takes its position along, so that the picture stays where it is. That has to hold
+ * at every time, not only at the playhead: without keyframes on the pivot the whole path shifts,
+ * and with them the position gets keyframes at the same times.
+ */
+function preparePivotMove(p: Project, layer: Layer, values: Record<PropertyPath, number | string>, t: number): void {
+  const paths = Object.keys(values);
+  const { transform } = layer;
+  const pivot = [transform.anchorX, transform.anchorY].find((a) => a.keyframes.length > 0);
+  if (!paths.every((path) => PIVOT_MOVE.test(path)) || !paths.some((path) => path.startsWith('transform.anchor'))) return;
+  for (const key of ['x', 'y', 'z'] as const) {
+    const wanted = values[`transform.${key}`];
+    const a = transform[key];
+    if (typeof wanted !== 'number' || !Number.isFinite(wanted)) continue;
+    if (pivot && a.keyframes.length === 0) {
+      a.keyframes = pivot.keyframes.map((k) => newKeyframe(k.time, a.value, cloneJson(k.easing)));
+    } else if (!pivot && a.keyframes.length > 0) {
+      const by = wanted - sampleNumber(a, t);
+      for (const k of a.keyframes) k.value += by;
+      delete values[`transform.${key}`];
+    }
+  }
+}
+
 export function setProperties(
   p: Project,
   compId: ID,
   id: ID,
-  values: Record<PropertyPath, number | string>,
+  wanted: Record<PropertyPath, number | string>,
   time: number,
 ): void {
   const layer = editable(compOf(p, compId), id);
   if (!layer) return;
+  const values = { ...wanted };
+  if (Number.isFinite(time)) preparePivotMove(p, layer, values, localFrame(p, layer, time));
   for (const [path, raw] of Object.entries(values)) {
     const a = getAnimatable(layer, path);
     const value = sanitizeValue(layer, path, raw);
@@ -1504,6 +1562,11 @@ export function setProperties(
     const segment = a.keyframes[segmentIndexAt(a, t)];
     a.keyframes.push(newKeyframe(t, value, segment ? cloneJson(segment.easing) : { type: 'linear' }));
     tidyKeyframes(a, p.fps);
+    for (const key of TOGETHER.find((keys) => keys.some((k) => `transform.${k}` === path)) ?? []) {
+      const partner = layer.transform[key];
+      if (`transform.${key}` in values || partner.keyframes.length === 0) continue;
+      holdKeyframe(p, partner, t);
+    }
   }
 }
 
@@ -1523,22 +1586,8 @@ export function toggleKeyframe(p: Project, compId: ID, id: ID, paths: PropertyPa
   const found = paths.flatMap((path) => getAnimatable(layer, path) ?? []);
   const remove = found.every((a) => findKeyframeAt(a, t, p.fps) >= 0);
   for (const a of found) {
-    const at = findKeyframeAt(a, t, p.fps);
-    if (remove) dropKeyframe(a, at);
-    if (remove || at >= 0) continue;
-    const value = sampleAny(a, t);
-    const i = segmentIndexAt(a, t);
-    const from = a.keyframes[i];
-    const to = a.keyframes[i + 1];
-    let easing: Easing = { type: 'linear' };
-    if (from && to) {
-      // Divide the curve so that the motion doesn't change.
-      const halves = splitEasing(cloneJson(from.easing), (t - from.time) / (to.time - from.time));
-      from.easing = halves[0];
-      easing = halves[1];
-    }
-    a.keyframes.push(newKeyframe(t, value, easing));
-    tidyKeyframes(a, p.fps);
+    if (remove) dropKeyframe(a, findKeyframeAt(a, t, p.fps));
+    else holdKeyframe(p, a, t);
   }
 }
 
