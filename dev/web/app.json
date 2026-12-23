@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "MotionCut (web harness)",
+    "slug": "motioncut-web-harness",
+    "version": "0.0.0",
+    "platforms": ["web"],
+    "web": { "bundler": "metro", "output": "single" }
+  }
+}

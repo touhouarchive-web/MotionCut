@@ -1,0 +1,6 @@
+{
+  "name": "motioncut-web-harness",
+  "description": "Runs the app in a browser for UI checks. Dependencies come from the repo root. Never shipped.",
+  "private": true,
+  "main": "index.ts"
+}

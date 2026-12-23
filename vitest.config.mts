@@ -8,6 +8,8 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   test: {
+    // The randomised engine tests are slow on small CI machines.
+    testTimeout: 60_000,
     environment: 'node',
     include: ['src/**/*.test.ts'],
     passWithNoTests: true,

@@ -15,7 +15,8 @@
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
     "doctor": "npx --yes expo-doctor@latest",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "@azzapp/react-native-skia-video": "0.10.1",
@@ -55,6 +56,7 @@
   "devDependencies": {
     "@expo/metro-runtime": "~57.0.19",
     "@types/react": "~19.2.2",
+    "patch-package": "8.0.1",
     "react-dom": "19.2.3",
     "react-native-web": "~0.21.0",
     "typescript": "~6.0.3",

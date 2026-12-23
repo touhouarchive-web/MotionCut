@@ -1,0 +1,1194 @@
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.cpp b/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.cpp
+index ab7141c..f72a235 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.cpp
+@@ -9,6 +9,32 @@ SkiaContextHolder::SkiaContextHolder() {
+ }
+ 
+ void SkiaContextHolder::makeCurrent() {
++  // Drivers flush on every switch, even to the context that is current.
++  if (eglGetCurrentContext() == context &&
++      eglGetCurrentSurface(EGL_DRAW) == surfaceDraw &&
++      eglGetCurrentSurface(EGL_READ) == surfaceRead) {
++    return;
++  }
+   eglMakeCurrent(display, surfaceDraw, surfaceRead, context);
+ }
++
++void SkiaContextHolder::makeCurrentAfterDrawing() {
++  static const auto createSync = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(
++      eglGetProcAddress("eglCreateSyncKHR"));
++  static const auto waitSync = reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(
++      eglGetProcAddress("eglWaitSyncKHR"));
++  static const auto destroySync = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(
++      eglGetProcAddress("eglDestroySyncKHR"));
++  auto current = eglGetCurrentContext();
++  EGLSyncKHR sync = EGL_NO_SYNC_KHR;
++  if (current != EGL_NO_CONTEXT && current != context && createSync &&
++      waitSync && destroySync) {
++    sync = createSync(display, EGL_SYNC_FENCE_KHR, nullptr);
++  }
++  makeCurrent();
++  if (sync != EGL_NO_SYNC_KHR) {
++    waitSync(display, sync, 0);
++    destroySync(display, sync);
++  }
++}
+ } // namespace RNSkiaVideo
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.h b/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.h
+index 6ef48d1..c29f3c7 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.h
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/SkiaContextHolder.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <EGL/egl.h>
++#include <EGL/eglext.h>
+ 
+ namespace RNSkiaVideo {
+ class SkiaContextHolder {
+@@ -8,6 +9,10 @@ public:
+ 
+   void makeCurrent();
+ 
++  // The same, after drawing in another context: what Skia draws next waits, on
++  // the GPU, until that is done.
++  void makeCurrentAfterDrawing();
++
+ private:
+   EGLContext context;
+   EGLDisplay display;
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.cpp b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.cpp
+index 3edd64d..042dcff 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.cpp
+@@ -54,6 +54,13 @@ jlong VideoCompositionFramesExtractor::getCurrentPosition() const {
+   return getCurrentPositionMethod(self());
+ }
+ 
++double VideoCompositionFramesExtractor::getFrameTimeSeconds() const {
++  static const auto getFrameTimeUsMethod =
++      getClass()->getMethod<jlong()>("getFrameTimeUs");
++  auto timeUs = getFrameTimeUsMethod(self());
++  return timeUs < 0 ? -1.0 : (double)timeUs / 1000000.0;
++}
++
+ local_ref<JMap<JString, VideoFrame>>
+ VideoCompositionFramesExtractor::decodeCompositionFrames() {
+   static const auto decodeCompositionFramesMethod =
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.h b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.h
+index ffdd299..9b7e999 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.h
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractor.h
+@@ -34,6 +34,8 @@ public:
+ 
+   jlong getCurrentPosition() const;
+ 
++  double getFrameTimeSeconds() const;
++
+   jboolean getIsLooping() const;
+ 
+   void setIsLooping(jboolean isLooping) const;
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractorHostObject.cpp b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractorHostObject.cpp
+index 36e6b1c..b94f115 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractorHostObject.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoCompositionFramesExtractorHostObject.cpp
+@@ -32,6 +32,7 @@ VideoCompositionFramesExtractorHostObject::getPropertyNames(jsi::Runtime& rt) {
+   result.push_back(jsi::PropNameID::forUtf8(rt, std::string("currentTime")));
+   result.push_back(jsi::PropNameID::forUtf8(rt, std::string("isLooping")));
+   result.push_back(jsi::PropNameID::forUtf8(rt, std::string("isPlaying")));
++  result.push_back(jsi::PropNameID::forUtf8(rt, std::string("frameTime")));
+   return result;
+ }
+ 
+@@ -67,7 +68,7 @@ jsi::Value VideoCompositionFramesExtractorHostObject::get(
+             auto jsFrame = frame->toJS(runtime);
+             result.setProperty(runtime, id.c_str(), std::move(jsFrame));
+           }
+-          skiaContextHolder->makeCurrent();
++          skiaContextHolder->makeCurrentAfterDrawing();
+           return result;
+         });
+   } else if (propName == "play") {
+@@ -139,6 +140,8 @@ jsi::Value VideoCompositionFramesExtractorHostObject::get(
+     return {!released.test() && player->getIsLooping()};
+   } else if (propName == "isPlaying") {
+     return {!released.test() && player->getIsPlaying()};
++  } else if (propName == "frameTime") {
++    return {released.test() ? -1.0 : player->getFrameTimeSeconds()};
+   }
+   return jsi::Value::undefined();
+ }
+@@ -159,7 +162,9 @@ void VideoCompositionFramesExtractorHostObject::set(
+ void VideoCompositionFramesExtractorHostObject::handleEvent(
+     std::string eventName, alias_ref<jobject> data) {
+   if (eventName == "error") {
+-    auto message = static_ref_cast<JString>(data)->toStdString();
++    // Java exceptions often have no message.
++    auto message = data ? static_ref_cast<JString>(data)->toStdString()
++                        : std::string("Unknown error");
+     emit("error", [=](jsi::Runtime& runtime) -> jsi::Value {
+       auto dimensions = jsi::Object(runtime);
+       dimensions.setProperty(runtime, "message",
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.cpp b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.cpp
+index 53cfe68..ff2a153 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.cpp
+@@ -32,6 +32,12 @@ jint VideoFrame::getRotation() {
+   return getRotationMethod(self());
+ }
+ 
++jlong VideoFrame::getTimestampNs() {
++  static const auto getTimestampNsMethod =
++      getClass()->getMethod<jlong()>("getTimestampNs");
++  return getTimestampNsMethod(self());
++}
++
+ jsi::Value VideoFrame::toJS(jsi::Runtime& runtime) {
+   auto texture = getTexture();
+   auto width = getWidth();
+@@ -42,6 +48,9 @@ jsi::Value VideoFrame::toJS(jsi::Runtime& runtime) {
+   jsObject.setProperty(runtime, "width", width);
+   jsObject.setProperty(runtime, "height", height);
+   jsObject.setProperty(runtime, "rotation", rotation);
++  // Presentation time in the file, seconds.
++  jsObject.setProperty(runtime, "timestamp",
++                       (double)getTimestampNs() / 1000000000.0);
+ 
+   jsi::Object jsiTextureInfo = jsi::Object(runtime);
+   jsiTextureInfo.setProperty(runtime, "glTarget", (int)GL_TEXTURE_2D);
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.h b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.h
+index 9c47b6c..fdefd19 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.h
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoFrame.h
+@@ -17,6 +17,7 @@ public:
+   jint getWidth();
+   jint getHeight();
+   jint getRotation();
++  jlong getTimestampNs();
+ 
+   jsi::Value toJS(jsi::Runtime& jsRuntime);
+ };
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoPlayerHostObject.cpp b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoPlayerHostObject.cpp
+index 1575053..223d3cc 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoPlayerHostObject.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/android/cpp/VideoPlayerHostObject.cpp
+@@ -165,7 +165,9 @@ void VideoPlayerHostObject::handleEvent(std::string eventName,
+       return dimensions;
+     });
+   } else if (eventName == "error") {
+-    auto message = static_ref_cast<JString>(data)->toStdString();
++    // Java exceptions often have no message.
++    auto message = data ? static_ref_cast<JString>(data)->toStdString()
++                        : std::string("Unknown error");
+     emit("error", [=](jsi::Runtime& runtime) -> jsi::Value {
+       auto dimensions = jsi::Object(runtime);
+       dimensions.setProperty(runtime, "message",
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLResourcesHolder.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLResourcesHolder.java
+index 8226181..ffd6579 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLResourcesHolder.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLResourcesHolder.java
+@@ -150,6 +150,14 @@ public class EGLResourcesHolder {
+     return egl.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
+   }
+ 
++  /**
++   * Leaves the calling thread without a current context
++   */
++  public void clearCurrent() {
++    egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE,
++      EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
++  }
++
+   /**
+    * swap the buffer of the surface (use only with windowed surface)
+    *
+@@ -182,9 +190,9 @@ public class EGLResourcesHolder {
+   public void release() {
+     // EGL only destroys a context/surface lazily while it is still current
+     // on some thread; unbind first so the destruction is effective now.
+-    if (egl.eglGetCurrentContext() == eglContext) {
+-      egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE,
+-        EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
++    // eglGetCurrentContext() returns a new object each time: compare handles.
++    if (eglContext.equals(egl.eglGetCurrentContext())) {
++      clearCurrent();
+     }
+     if (eglSurface != EGL10.EGL_NO_SURFACE) {
+       egl.eglDestroySurface(eglDisplay, eglSurface);
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLUtils.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLUtils.java
+index c1dd4c3..e728958 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLUtils.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/EGLUtils.java
+@@ -61,6 +61,9 @@ public class EGLUtils {
+       GLES20.glAttachShader(program, vertexShader);
+       GLES20.glAttachShader(program, fragmentShared);
+       GLES20.glLinkProgram(program);
++      // The program keeps them for as long as it needs them.
++      GLES20.glDeleteShader(vertexShader);
++      GLES20.glDeleteShader(fragmentShared);
+       int[] linkStatus = new int[1];
+       GLES20.glGetProgramiv(
+         program, GLES20.GL_LINK_STATUS, linkStatus,
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/GLFrameExtractor.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/GLFrameExtractor.java
+index 8ec9625..ed6ee48 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/GLFrameExtractor.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/GLFrameExtractor.java
+@@ -69,6 +69,13 @@ public class GLFrameExtractor implements SurfaceTexture.OnFrameAvailableListener
+     this.onFrameAvailableListener = onFrameAvailableListener;
+   }
+ 
++  /**
++   * @return whether decodeNextFrame() would find a new frame
++   */
++  public boolean hasNewFrame() {
++    return frameAvailable.get();
++  }
++
+   /**
+    * Decode the next frame and render it to the output texture.
+    * @param width the width of the frame
+@@ -115,6 +122,8 @@ public class GLFrameExtractor implements SurfaceTexture.OnFrameAvailableListener
+     textureRenderer.draw(inputTexId, transformMatrix);
+     EGLUtils.checkGlError("GLFrameExtractor.draw()");
+     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
++    // The texture is read in another context.
++    GLES20.glFlush();
+     return true;
+   }
+ 
+@@ -158,6 +167,7 @@ public class GLFrameExtractor implements SurfaceTexture.OnFrameAvailableListener
+     if (inputTexId != -1) {
+       GLES20.glDeleteTextures(2, new int[]{inputTexId, outputTexId}, 0);
+     }
++    textureRenderer.release();
+   }
+ 
+   /**
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCapabilities.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCapabilities.java
+index ed6d21e..b23317b 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCapabilities.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCapabilities.java
+@@ -44,7 +44,7 @@ public class VideoCapabilities {
+     MediaCodecInfo[] codecInfos = codecList.getCodecInfos();
+ 
+     for (MediaCodecInfo codecInfo : codecInfos) {
+-      if (!codecInfo.isEncoder()) {
++      if (codecInfo.isEncoder()) {
+         continue;
+       }
+       MediaCodecInfo.CodecCapabilities capabilities;
+@@ -161,6 +161,7 @@ public class VideoCapabilities {
+           encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+         } catch (Exception e) {
+           if (encoder != null) {
++            encoder.release();
+             encoder = null;
+           }
+         }
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionDecoder.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionDecoder.java
+index 8af46d5..19f4049 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionDecoder.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionDecoder.java
+@@ -67,8 +67,13 @@ public class VideoCompositionDecoder {
+    * Prepares the items decoders and the image readers.
+    */
+   public void prepare(EGLContext sharedContext) {
++    if (decoders.isEmpty()) {
++      return;
++    }
+     eglResourcesHolder = EGLResourcesHolder.createWithPBBufferSurface(sharedContext);
+-    eglResourcesHolder.makeCurrent();
++    if (!eglResourcesHolder.makeCurrent()) {
++      throw new RuntimeException("No GPU context for decoding");
++    }
+     decoders.values().forEach(decoder -> {
+       try {
+         decoder.prepare();
+@@ -89,6 +94,46 @@ public class VideoCompositionDecoder {
+     });
+   }
+ 
++  /**
++   * Leaves the calling thread without a current EGL context, so that another
++   * thread can call updateVideosFrames().
++   */
++  public void detachFromThread() {
++    if (eglResourcesHolder != null) {
++      eglResourcesHolder.clearCurrent();
++    }
++  }
++
++  public boolean hasVideoItems() {
++    return !decoders.isEmpty();
++  }
++
++  /**
++   * @return whether a frame of the current position is still to come
++   */
++  public boolean isCatchingUp() {
++    for (VideoCompositionItemDecoder decoder : decoders.values()) {
++      if (decoder.isCatchingUp()) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  /**
++   * @return the presentation time in microseconds of the frame of the first
++   * video item, or -1 while there is none or a seek is still on its way
++   */
++  public long getFrameTimeUs() {
++    for (VideoComposition.Item item : composition.getItems()) {
++      VideoCompositionItemDecoder decoder = decoders.get(item);
++      if (decoder != null) {
++        return decoder.getFrameTimeUs();
++      }
++    }
++    return -1;
++  }
++
+   /**
+    * Starts the decoders.
+    */
+@@ -161,6 +206,10 @@ public class VideoCompositionDecoder {
+       if (eglResourcesHolder == null || glFrameExtractor == null || decoder == null) {
+         continue;
+       }
++      // Switching EGL contexts is not free: only do it for a new frame.
++      if (!glFrameExtractor.hasNewFrame()) {
++        continue;
++      }
+       eglResourcesHolder.makeCurrent();
+       int itemWidth = item.getWidth();
+       int itemHeight = item.getHeight();
+@@ -211,6 +260,7 @@ public class VideoCompositionDecoder {
+     glFrameExtractors.clear();
+     if (eglResourcesHolder != null) {
+       eglResourcesHolder.release();
++      eglResourcesHolder = null;
+     }
+   }
+ 
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractor.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractor.java
+index efb0f28..a68077d 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractor.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractor.java
+@@ -1,5 +1,6 @@
+ package com.azzapp.rnskv;
+ 
++import android.media.MediaCodec;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.os.Message;
+@@ -9,8 +10,9 @@ import android.util.Log;
+ 
+ import androidx.media3.common.util.UnstableApi;
+ 
+-import java.io.IOException;
++import java.util.Collections;
+ import java.util.Map;
++import java.util.concurrent.atomic.AtomicInteger;
+ import javax.microedition.khronos.egl.EGLContext;
+ 
+ /**
+@@ -27,6 +29,18 @@ public class VideoCompositionFramesExtractor {
+   private static final int PLAYBACK_SEEK = 5;
+   private static final int PLAYBACK_RELEASE = 6;
+ 
++  // How often the playback thread looks for something to do, in milliseconds.
++  private static final long VIDEO_LOOP_MS = 4;
++  private static final long LOOP_MS = 10;
++  private static final long IDLE_LOOP_MS = 250;
++
++  // Time after the last command during which a paused composition is not idle.
++  private static final long BUSY_MS = 3000;
++
++  // A step back of less than this while playing holds the frame for that long,
++  // which is less visible than decoding again from the last sync frame.
++  private static final long HOLD_US = 250000;
++
+   private final VideoComposition composition;
+ 
+   private final VideoCompositionDecoder decoder;
+@@ -39,18 +53,28 @@ public class VideoCompositionFramesExtractor {
+ 
+   private final NativeEventDispatcher eventDispatcher;
+ 
++  private EGLContext sharedContext;
++
+   private boolean playWhenReady = false;
+ 
+-  private boolean prepared;
+-  private boolean releasing;
++  private volatile boolean prepared;
++  private volatile boolean releasing;
++  private boolean failed = false;
+   private boolean looping;
+ 
+ 
+   private long pendingSeek = 0;
+-  private boolean isPlaying = false;
++  private volatile boolean isPlaying = false;
+ 
+-  private long startTime = 0;
+-  private long pausePosition = 0;
++  private volatile long startTime = 0;
++  private volatile long pausePosition = 0;
++
++  // Number of the last seek asked for, and of the last one passed on to the
++  // decoder. Different: a seek is still waiting for the playback thread.
++  private final AtomicInteger seekAsked = new AtomicInteger();
++  private volatile int seekHandled = 0;
++
++  private long lastCommandMs = 0;
+   private boolean isEOS = false;
+   private boolean completeDispatched = false;
+ 
+@@ -68,12 +92,16 @@ public class VideoCompositionFramesExtractor {
+     handler = new Handler(playbackThread.getLooper(), playbackThread);
+   }
+ 
++  /**
++   * Opens the decoders. Returns at once: creating codecs and compiling shaders
++   * takes tens of milliseconds, so it happens on the playback thread. The codecs
++   * then also report to that thread, and read the files there.
++   */
+   public void prepare() {
+-    if (prepared) {
++    if (sharedContext != null) {
+       return;
+     }
+-    EGLContext sharedContext = EGLUtils.getCurrentContextOrThrows();
+-    decoder.prepare(sharedContext);
++    sharedContext = EGLUtils.getCurrentContextOrThrows();
+     handler.sendEmptyMessage(PLAYBACK_PREPARE);
+   }
+ 
+@@ -96,7 +124,16 @@ public class VideoCompositionFramesExtractor {
+    */
+   public void seekTo(long position) {
+     handler.removeMessages(PLAYBACK_SEEK);
+-    handler.obtainMessage(PLAYBACK_SEEK, position).sendToTarget();
++    handler.obtainMessage(PLAYBACK_SEEK, seekAsked.incrementAndGet(), 0, position)
++      .sendToTarget();
++  }
++
++  /**
++   * @return the presentation time in microseconds of the frame that belongs to
++   * the current position, or -1 while it is still to come (after a seek)
++   */
++  public long getFrameTimeUs() {
++    return prepared && seekHandled == seekAsked.get() ? decoder.getFrameTimeUs() : -1;
+   }
+ 
+   /**
+@@ -105,7 +142,7 @@ public class VideoCompositionFramesExtractor {
+    * @return a map of item id to video frame
+    */
+   public Map<String, VideoFrame> decodeCompositionFrames() {
+-    return decoder.updateVideosFrames();
++    return prepared ? decoder.updateVideosFrames() : Collections.emptyMap();
+   }
+ 
+   /**
+@@ -150,22 +187,65 @@ public class VideoCompositionFramesExtractor {
+   }
+ 
+   private void prepareInternal() {
+-    decoder.start();
++    decoder.setOnErrorListener(this::fail);
++    decoder.prepare(sharedContext);
++    // decodeCompositionFrames() uses the context on the thread of its caller.
++    decoder.detachFromThread();
+     if (composition.hasAudio()) {
+       audioPlayer = new AudioCompositionPlayer(composition);
+       audioPlayer.setOnErrorListener(
+-        message -> eventDispatcher.dispatchEvent("error", message));
++        message -> eventDispatcher.dispatchEvent("error",
++          message != null ? message : "The sound could not be played"));
+       audioPlayer.prepare();
+     }
+-    prepared = true;
+-    eventDispatcher.dispatchEvent("ready", null);
+-    handler.sendEmptyMessage(PLAYBACK_LOOP);
+     if (pendingSeek != 0) {
+-      seekInternal(pendingSeek);
++      // Before start(): no need to flush what has only just begun.
++      decoder.seekTo(pendingSeek);
++      if (audioPlayer != null) {
++        audioPlayer.seekTo(pendingSeek);
++      }
++      pausePosition = pendingSeek;
+     }
++    decoder.start();
++    prepared = true;
++    eventDispatcher.dispatchEvent("ready", null);
+     if (playWhenReady) {
+       playInternal();
+     }
++    wakeUp();
++  }
++
++  /**
++   * Reports an error and stops. The resources are kept until release(): the
++   * thread that calls decodeCompositionFrames() may be using them right now.
++   */
++  private void fail(Exception error) {
++    if (failed || releasing) {
++      return;
++    }
++    failed = true;
++    isPlaying = false;
++    handler.removeMessages(PLAYBACK_LOOP);
++    if (audioPlayer != null) {
++      audioPlayer.pause();
++    }
++    Throwable cause = error.getCause() != null ? error.getCause() : error;
++    String message = cause.toString();
++    if (cause instanceof MediaCodec.CodecException) {
++      message += " (" + ((MediaCodec.CodecException) cause).getDiagnosticInfo() + ")";
++    }
++    eventDispatcher.dispatchEvent("error", message);
++  }
++
++  /**
++   * Runs the loop now, and often for a while.
++   */
++  private void wakeUp() {
++    lastCommandMs = SystemClock.elapsedRealtime();
++    if (prepared) {
++      handler.removeMessages(PLAYBACK_LOOP);
++      handler.sendEmptyMessage(PLAYBACK_LOOP);
++    }
+   }
+ 
+   private void playInternal() {
+@@ -173,6 +253,9 @@ public class VideoCompositionFramesExtractor {
+       playWhenReady = true;
+       return;
+     }
++    if (isPlaying) {
++      return;
++    }
+     if (isEOS) {
+       isEOS = false;
+       pausePosition = 0;
+@@ -180,7 +263,6 @@ public class VideoCompositionFramesExtractor {
+     }
+     startTime = microTime() - pausePosition;
+     isPlaying = true;
+-    pausePosition = 0;
+   }
+ 
+   private void pauseInternal() {
+@@ -195,7 +277,7 @@ public class VideoCompositionFramesExtractor {
+     }
+   }
+ 
+-  private void loopInternal() throws IOException, InterruptedException {
++  private void loopInternal() {
+     long loopStartTime = SystemClock.elapsedRealtime();
+ 
+     long currentPosition = getCurrentPosition();
+@@ -206,8 +288,8 @@ public class VideoCompositionFramesExtractor {
+         completeDispatched = true;
+         eventDispatcher.dispatchEvent("complete", null);
+       }
+-      isPlaying = false;
+       pausePosition = TimeHelpers.secToUs(composition.getDuration());
++      isPlaying = false;
+       currentPosition = pausePosition;
+     } else {
+       completeDispatched = false;
+@@ -219,7 +301,12 @@ public class VideoCompositionFramesExtractor {
+     if (audioPlayer != null) {
+       audioPlayer.update(getCurrentPosition(), isPlaying);
+     }
+-    long delay = 10;
++    long delay = IDLE_LOOP_MS;
++    if (decoder.isCatchingUp() || (isPlaying && decoder.hasVideoItems())) {
++      delay = VIDEO_LOOP_MS;
++    } else if (isPlaying || loopStartTime - lastCommandMs < BUSY_MS) {
++      delay = LOOP_MS;
++    }
+     long duration = (SystemClock.elapsedRealtime() - loopStartTime);
+     delay = delay - duration;
+     if (delay > 0) {
+@@ -234,7 +321,10 @@ public class VideoCompositionFramesExtractor {
+       pendingSeek = position;
+       return;
+     }
+-    decoder.seekTo(position);
++    long stepBack = isPlaying ? getCurrentPosition() - position : 0;
++    if (stepBack <= 0 || stepBack > HOLD_US) {
++      decoder.seekTo(position);
++    }
+     if (audioPlayer != null) {
+       audioPlayer.seekTo(position);
+     }
+@@ -246,6 +336,7 @@ public class VideoCompositionFramesExtractor {
+   }
+ 
+   private void releaseInternal() {
++    prepared = false;
+     if (audioPlayer != null) {
+       try {
+         audioPlayer.release();
+@@ -272,6 +363,9 @@ public class VideoCompositionFramesExtractor {
+           releaseInternal();
+           return true;
+         }
++        if (failed) {
++          return true;
++        }
+ 
+         switch (msg.what) {
+           case PLAYBACK_PREPARE -> {
+@@ -280,10 +374,12 @@ public class VideoCompositionFramesExtractor {
+           }
+           case PLAYBACK_PLAY -> {
+             playInternal();
++            wakeUp();
+             return true;
+           }
+           case PLAYBACK_PAUSE -> {
+             pauseInternal();
++            wakeUp();
+             return true;
+           }
+           case PLAYBACK_LOOP -> {
+@@ -292,6 +388,8 @@ public class VideoCompositionFramesExtractor {
+           }
+           case PLAYBACK_SEEK -> {
+             seekInternal((Long) msg.obj);
++            seekHandled = msg.arg1;
++            wakeUp();
+             return true;
+           }
+           case PLAYBACK_RELEASE -> {
+@@ -303,11 +401,8 @@ public class VideoCompositionFramesExtractor {
+           }
+         }
+       } catch (Exception error) {
+-        eventDispatcher.dispatchEvent("error", error.getMessage());
++        fail(error);
+       }
+-
+-      // Release after an exception
+-      releaseInternal();
+       return true;
+     }
+   }
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractorSync.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractorSync.java
+index dade12d..c0fa4eb 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractorSync.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionFramesExtractorSync.java
+@@ -1,5 +1,6 @@
+ package com.azzapp.rnskv;
+ 
++import android.opengl.GLES20;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ 
+@@ -29,7 +30,9 @@ public class VideoCompositionFramesExtractorSync {
+ 
+   private Handler handler;
+ 
+-  private CompletableFuture<Map<String, VideoFrame>> future;
++  private volatile CompletableFuture<Map<String, VideoFrame>> future;
++
++  private volatile Exception error;
+ 
+   public VideoCompositionFramesExtractorSync(VideoComposition composition) {
+     this.composition = composition;
+@@ -68,10 +71,17 @@ public class VideoCompositionFramesExtractorSync {
+   public Map<String, VideoFrame> decodeCompositionFrames(double time) throws Exception {
+     decodingTimeUs = TimeHelpers.secToUs(time);
+     future = new CompletableFuture<>();
++    if (error != null) {
++      throw error;
++    }
+     handler.post(() -> {
+-      decoding = true;
+-      renderedTimes.clear();
+-      checkIfFrameDecoded();
++      try {
++        decoding = true;
++        renderedTimes.clear();
++        checkIfFrameDecoded();
++      } catch (RuntimeException e) {
++        handleError(e);
++      }
+     });
+     return future.get();
+   }
+@@ -152,12 +162,21 @@ public class VideoCompositionFramesExtractorSync {
+ 
+   private void onItemImageAvailable(VideoComposition.Item item) {
+     if (!decoding) {
+-      resolveIfReady();
++      try {
++        resolveIfReady();
++      } catch (RuntimeException e) {
++        handleError(e);
++      }
+     }
+   }
+ 
+   private void handleError(Exception e) {
+-    future.completeExceptionally(e);
++    // It can come before the first frame is asked for, or between two.
++    error = e;
++    CompletableFuture<Map<String, VideoFrame>> current = future;
++    if (current != null) {
++      current.completeExceptionally(e);
++    }
+   }
+ 
+   private void resolveIfReady() {
+@@ -179,6 +198,8 @@ public class VideoCompositionFramesExtractorSync {
+         return;
+       }
+     }
++    // The caller reads the textures in another context right away.
++    GLES20.glFinish();
+     future.complete(videoFrames);
+   }
+ }
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionItemDecoder.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionItemDecoder.java
+index 48196b3..f0378a5 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionItemDecoder.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoCompositionItemDecoder.java
+@@ -3,6 +3,7 @@ package com.azzapp.rnskv;
+ import android.media.MediaCodec;
+ import android.media.MediaExtractor;
+ import android.media.MediaFormat;
++import android.os.SystemClock;
+ import android.view.Surface;
+ 
+ import androidx.annotation.NonNull;
+@@ -18,6 +19,17 @@ import java.util.Stack;
+  */
+ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+ 
++  // A seek at most this far ahead of the decoder lets it go on, instead of
++  // starting again at the sync frame before the position.
++  private static final long CONTINUE_US = 500000;
++
++  // A frame this close before the wanted position is taken for the right one
++  // without waiting for the frame after it.
++  private static final long CLOSE_US = 15000;
++
++  // A seek that takes longer than this shows the frames on its way.
++  private static final long CATCH_UP_MAX_MS = 700;
++
+   private final VideoComposition.Item item;
+ 
+   private MediaExtractor extractor;
+@@ -46,6 +58,27 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+ 
+   private boolean released = false;
+ 
++  // From a seek until the frame of the wanted position is rendered.
++  private boolean catchingUp = false;
++
++  private long catchingUpSinceMs = 0;
++
++  // The codec was not ready for a seek yet; render() repeats it.
++  private boolean seekPostponed = false;
++
++  // The codec has produced something since it was started.
++  private boolean codecAlive = false;
++
++  // Presentation time of the frame on the surface, -1 if there is none since
++  // the last flush, or if later frames have been dropped.
++  private long renderedUs = -1;
++
++  // Presentation time of the newest decoded frame since the last flush.
++  private long newestOutputUs = -1;
++
++  // Same as renderedUs, but -1 while a seek is on its way. For other threads.
++  private volatile long frameTimeUs = -1;
++
+   private Surface surface;
+ 
+   private final Stack<Frame> freeFrames = new Stack<>();
+@@ -87,7 +120,16 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+     if (mime == null) {
+       throw new IOException("Could not determine file mime type");
+     }
+-    codec = MediaCodec.createDecoderByType(mime);
++    try {
++      codec = MediaCodec.createDecoderByType(mime);
++    } catch (IOException | IllegalArgumentException e) {
++      if (!"video/dolby-vision".equals(mime)) {
++        throw e;
++      }
++      // Phones without a Dolby Vision decoder can show the HEVC layer in it.
++      format.setString(MediaFormat.KEY_MIME, "video/hevc");
++      codec = MediaCodec.createDecoderByType("video/hevc");
++    }
+     extractor.selectTrack(trackIndex);
+     if (item.getStartTime() != 0) {
+       extractor.seekTo(
+@@ -109,6 +151,7 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+     }
+     codec.start();
+     started = true;
++    catchingUpSinceMs = SystemClock.elapsedRealtime();
+   }
+ 
+   /**
+@@ -162,8 +205,50 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+     return rotation;
+   }
+ 
++  /**
++   * @return the presentation time in microseconds of the frame on the surface,
++   * or -1 while there is none or a seek is still on its way
++   */
++  public long getFrameTimeUs() {
++    return frameTimeUs;
++  }
++
++  /**
++   * @return whether the frame of the current position is still to come
++   */
++  synchronized public boolean isCatchingUp() {
++    return catchingUp || seekPostponed || !hasRenderedFrame;
++  }
++
++  /**
++   * An exception that leaves a codec callback ends the app.
++   */
++  private void reportError(RuntimeException error) {
++    if (onErrorListener != null) {
++      onErrorListener.onError(error);
++    }
++  }
++
++  @Override
++  public void onInputBufferAvailable(@NonNull MediaCodec codec, int index) {
++    try {
++      feedInputBuffer(index);
++    } catch (RuntimeException e) {
++      reportError(e);
++    }
++  }
++
+   @Override
+-  synchronized public void onInputBufferAvailable(@NonNull MediaCodec codec, int index) {
++  public void onOutputBufferAvailable(
++    @NonNull MediaCodec codec, int index, @NonNull MediaCodec.BufferInfo info) {
++    try {
++      takeOutputBuffer(codec, index, info);
++    } catch (RuntimeException e) {
++      reportError(e);
++    }
++  }
++
++  synchronized private void feedInputBuffer(int index) {
+     if (!prepared || !configured || released) {
+       return;
+     }
+@@ -188,8 +273,10 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+ 
+     int sampleSize = extractor.readSampleData(inputBuffer, 0);
+     if (sampleSize <= 0) {
+-      this.codec.queueInputBuffer(index, 0, 0, 0,
+-        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
++      try {
++        this.codec.queueInputBuffer(index, 0, 0, 0,
++          MediaCodec.BUFFER_FLAG_END_OF_STREAM);
++      } catch (Throwable e) {}
+       return;
+     }
+     try {
+@@ -207,12 +294,12 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+     inputEOS = extractor.getSampleTime() == -1;
+   }
+ 
+-  @Override
+-  synchronized public void onOutputBufferAvailable(
+-    @NonNull MediaCodec codec, int index, @NonNull MediaCodec.BufferInfo info) {
++  synchronized private void takeOutputBuffer(
++    MediaCodec codec, int index, MediaCodec.BufferInfo info) {
+     if (released) {
+       return;
+     }
++    codecAlive = true;
+     boolean outputEOS = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+     boolean sampleOutOfBounds =
+       info.presentationTimeUs > TimeHelpers.secToUs(item.getStartTime() + item.getDuration());
+@@ -236,6 +323,7 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+       frame.outputBufferIndex = index;
+       frame.presentationTimeUs = info.presentationTimeUs;
+       pendingFrames.add(frame);
++      newestOutputUs = Math.max(newestOutputUs, info.presentationTimeUs);
+       if (onFrameAvailableListener != null) {
+         onFrameAvailableListener.onFrameAvailable(frame.presentationTimeUs);
+       }
+@@ -263,16 +351,23 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+   }
+ 
+   @Override
+-  public void onOutputFormatChanged(@NonNull MediaCodec codec, @NonNull MediaFormat format) {
+-    // Do nothing
++  synchronized public void onOutputFormatChanged(@NonNull MediaCodec codec, @NonNull MediaFormat format) {
++    codecAlive = true;
+   }
+ 
+   synchronized public Long render(long compositionTimeUs) {
+-    if (pendingFrames.isEmpty()) {
+-      return null;
++    if (seekPostponed && codecAlive) {
++      seekTo(compositionTimeUs);
+     }
+     long compositionStartTimeUs = TimeHelpers.secToUs(item.getCompositionStartTime());
+     long startTimeUs = TimeHelpers.secToUs(item.getStartTime());
++    if (catchingUp) {
++      return renderCaughtUp(
++        startTimeUs + Math.max(compositionTimeUs - compositionStartTimeUs, 0));
++    }
++    if (pendingFrames.isEmpty()) {
++      return null;
++    }
+ 
+     List<Frame> framesToRenders = new ArrayList<>();
+     for (Frame frame : pendingFrames) {
+@@ -293,8 +388,83 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+     });
+     freeFrames.addAll(framesToRenders);
+     pendingFrames.removeAll(framesToRenders);
++    renderedUs = framesToRenders.get(framesToRenders.size() - 1).presentationTimeUs;
++    frameTimeUs = renderedUs;
++
++    return renderedUs;
++  }
++
++  /**
++   * After a seek the codec starts at a sync frame, often many frames before the
++   * wanted position. Only the wanted frame goes to the surface: showing those on
++   * the way looks like a jump back followed by a fast forward.
++   */
++  private Long renderCaughtUp(long wantedUs) {
++    int count = 0;
++    while (count < pendingFrames.size()
++      && pendingFrames.get(count).presentationTimeUs <= wantedUs) {
++      count++;
++    }
++    boolean certain = itemEndReached || count < pendingFrames.size()
++      || SystemClock.elapsedRealtime() - catchingUpSinceMs > CATCH_UP_MAX_MS;
++    if (count == 0) {
++      if (hasRenderedFrame) {
++        // The frame on the surface may be the wanted one already.
++        if (certain || wantedUs - renderedUs < CLOSE_US) {
++          catchingUp = false;
++          frameTimeUs = renderedUs;
++        }
++        return null;
++      }
++      if (pendingFrames.isEmpty()) {
++        return null;
++      }
++      // The video starts after the wanted position.
++      count = 1;
++    }
++    Frame newest = pendingFrames.get(count - 1);
++    boolean show = certain || wantedUs - newest.presentationTimeUs < CLOSE_US;
++    int done = show ? count : count - 1;
++    for (int i = 0; i < done; i++) {
++      Frame frame = pendingFrames.get(i);
++      try {
++        codec.releaseOutputBuffer(frame.outputBufferIndex, frame == newest);
++      } catch (Throwable e) {
++        // A buffer from before the last flush.
++      }
++      freeFrames.add(frame);
++    }
++    if (done > 0) {
++      pendingFrames.subList(0, done).clear();
++      renderedUs = -1;
++    }
++    if (!show) {
++      return null;
++    }
++    catchingUp = false;
++    hasRenderedFrame = true;
++    renderedUs = newest.presentationTimeUs;
++    frameTimeUs = renderedUs;
++    return renderedUs;
++  }
++
++  private boolean canContinueTo(long timeUs) {
++    if (!started || newestOutputUs < 0) {
++      return false;
++    }
++    if (!itemEndReached && timeUs > newestOutputUs + CONTINUE_US) {
++      return false;
++    }
++    if (!pendingFrames.isEmpty() && timeUs >= pendingFrames.get(0).presentationTimeUs) {
++      return true;
++    }
++    return hasRenderedFrame && renderedUs >= 0 && timeUs >= renderedUs;
++  }
+ 
+-    return framesToRenders.get(framesToRenders.size() - 1).presentationTimeUs;
++  private void startCatchingUp() {
++    catchingUp = true;
++    catchingUpSinceMs = SystemClock.elapsedRealtime();
++    frameTimeUs = -1;
+   }
+ 
+   /**
+@@ -303,15 +473,32 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+    * @param time the position in the composition timeline, in microseconds
+    */
+   synchronized public void seekTo(long time) {
+-    freeFrames.addAll(pendingFrames);
+-    pendingFrames.clear();
+-    codec.flush();
+     long itemTime = time - TimeHelpers.secToUs(item.getCompositionStartTime());
+     long seekTime = TimeHelpers.secToUs(item.getStartTime()) + Math.max(itemTime, 0);
++    seekPostponed = false;
++    if (canContinueTo(seekTime)) {
++      startCatchingUp();
++      return;
++    }
++    if (started && !codecAlive) {
++      // Flushing a codec that has not produced anything yet can lose its codec
++      // specific data (see the MediaCodec documentation), so wait for a sign.
++      seekPostponed = true;
++      frameTimeUs = -1;
++      return;
++    }
++    freeFrames.addAll(pendingFrames);
++    pendingFrames.clear();
++    if (started) {
++      codec.flush();
++    }
+     extractor.seekTo(seekTime, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+     itemEndReached = false;
+     hasRenderedFrame = false;
+     inputEOS = false;
++    renderedUs = -1;
++    newestOutputUs = -1;
++    startCatchingUp();
+     if (started) {
+       codec.start();
+     }
+@@ -343,14 +530,21 @@ public class VideoCompositionItemDecoder extends MediaCodec.Callback {
+ 
+   private static int selectTrack(MediaExtractor extractor) {
+     int numTracks = extractor.getTrackCount();
++    int dolbyVisionTrack = -1;
+     for (int i = 0; i < numTracks; i++) {
+       MediaFormat format = extractor.getTrackFormat(i);
+       String mime = format.getString(MediaFormat.KEY_MIME);
+-      if (mime != null && mime.startsWith("video/")) {
++      if ("video/dolby-vision".equals(mime)) {
++        // The same picture is often there as a plain HEVC or AVC track too,
++        // which every phone can decode.
++        if (dolbyVisionTrack == -1) {
++          dolbyVisionTrack = i;
++        }
++      } else if (mime != null && mime.startsWith("video/")) {
+         return i;
+       }
+     }
+-    return -1;
++    return dolbyVisionTrack;
+   }
+ 
+   private Frame getFreeFrame() {
+diff --git a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoEncoder.java b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoEncoder.java
+index 8e5ea02..33fd521 100644
+--- a/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoEncoder.java
++++ b/node_modules/@azzapp/react-native-skia-video/android/src/main/java/com/azzapp/rnskv/VideoEncoder.java
+@@ -225,6 +225,15 @@ public class VideoEncoder {
+         throw new RuntimeException("Could not encode composition audio", audioException);
+       }
+     }
++    // Writes the index of the file, without which nothing can play it. Here and
++    // not in release(), so that the caller hears of it when it fails.
++    try {
++      muxer.stop();
++    } catch (IllegalStateException e) {
++      throw new RuntimeException("Could not finish the video file", e);
++    }
++    muxer.release();
++    muxer = null;
+   }
+ 
+   /**
+diff --git a/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.cpp b/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.cpp
+index ce9f0bb..ebbd7af 100644
+--- a/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.cpp
++++ b/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.cpp
+@@ -15,13 +15,17 @@ EventEmitter::~EventEmitter() {
+ 
+ jsi::Function EventEmitter::on(std::string eventName, jsi::Function listener) {
+   auto sharedListener = std::make_shared<jsi::Function>(std::move(listener));
+-  jsListeners[eventName].push_back(sharedListener);
++  {
++    std::lock_guard<std::mutex> lock(listenersMutex);
++    jsListeners[eventName].push_back(sharedListener);
++  }
+ 
+   return jsi::Function::createFromHostFunction(
+       *runtime, jsi::PropNameID::forAscii(*runtime, "dispose"), 0,
+       [this, eventName,
+        sharedListener](jsi::Runtime& runtime, const jsi::Value& thisValue,
+                        const jsi::Value* arguments, size_t count) {
++        std::lock_guard<std::mutex> lock(listenersMutex);
+         jsListeners[eventName].remove(sharedListener);
+         return jsi::Value::undefined();
+       });
+@@ -40,8 +44,15 @@ void EventEmitter::emit(std::string eventName, jsi::Value data) {
+ void EventEmitter::emit(std::string eventName,
+                         std::function<jsi::Value(jsi::Runtime&)> dataFactory) {
+   callInvoker->invokeAsync([=, this]() {
+-    if (jsListeners.count(eventName) != 0) {
+-      auto listeners = jsListeners[eventName];
++    std::list<std::shared_ptr<facebook::jsi::Function>> listeners;
++    {
++      std::lock_guard<std::mutex> lock(listenersMutex);
++      auto entry = jsListeners.find(eventName);
++      if (entry != jsListeners.end()) {
++        listeners = entry->second;
++      }
++    }
++    if (!listeners.empty()) {
+       auto data = dataFactory(*runtime);
+       for (const auto& listener : listeners) {
+         listener->call(*runtime, data);
+@@ -55,6 +66,7 @@ jsi::Runtime* EventEmitter::getRuntime() {
+ }
+ 
+ void EventEmitter::removeAllListeners() {
++  std::lock_guard<std::mutex> lock(listenersMutex);
+   jsListeners.clear();
+ }
+ 
+diff --git a/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.h b/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.h
+index 047394e..9af1eed 100644
+--- a/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.h
++++ b/node_modules/@azzapp/react-native-skia-video/cpp/RNSVEventEmitter.h
+@@ -4,6 +4,7 @@
+ #include <jsi/jsi.h>
+ #include <list>
+ #include <map>
++#include <mutex>
+ 
+ namespace RNSkiaVideo {
+ using namespace facebook;
+@@ -25,6 +26,8 @@ protected:
+   std::shared_ptr<react::CallInvoker> callInvoker;
+ 
+ private:
++  // Listeners come and go on the JS thread, dispose() may run on another one.
++  std::mutex listenersMutex;
+   std::map<std::string, std::list<std::shared_ptr<facebook::jsi::Function>>>
+       jsListeners;
+ };
