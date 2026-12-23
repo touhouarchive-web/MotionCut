@@ -1,0 +1,67 @@
+{
+  "name": "motioncut",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "engines": {
+    "node": ">=20.19.4"
+  },
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "prebuild:android": "expo prebuild --platform android --clean",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest",
+    "doctor": "npx --yes expo-doctor@latest",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "dependencies": {
+    "@azzapp/react-native-skia-video": "0.10.1",
+    "@expo/vector-icons": "^15.0.2",
+    "@shopify/react-native-skia": "2.6.2",
+    "expo": "~57.0.34",
+    "expo-asset": "~57.0.22",
+    "expo-audio": "~57.0.5",
+    "expo-build-properties": "~57.0.24",
+    "expo-constants": "~57.0.25",
+    "expo-dev-client": "~57.0.22",
+    "expo-document-picker": "~57.0.3",
+    "expo-file-system": "~57.0.7",
+    "expo-font": "~57.0.4",
+    "expo-haptics": "~57.0.3",
+    "expo-image-picker": "~57.0.22",
+    "expo-keep-awake": "~57.0.2",
+    "expo-media-library": "~57.0.6",
+    "expo-navigation-bar": "~57.0.3",
+    "expo-screen-orientation": "~57.0.3",
+    "expo-sharing": "~57.0.27",
+    "expo-splash-screen": "~57.0.12",
+    "expo-status-bar": "~57.0.1",
+    "expo-system-ui": "~57.0.4",
+    "expo-video": "~57.0.5",
+    "immer": "^11.0.0",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-audio-api": "1.0.3",
+    "react-native-gesture-handler": "~2.32.0",
+    "react-native-reanimated": "4.5.1",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-worklets": "0.10.1",
+    "zundo": "^2.3.0",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@expo/metro-runtime": "~57.0.19",
+    "@types/react": "~19.2.2",
+    "react-dom": "19.2.3",
+    "react-native-web": "~0.21.0",
+    "typescript": "~6.0.3",
+    "vite": "^7.3.0",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "vite": "$vite"
+  }
+}
