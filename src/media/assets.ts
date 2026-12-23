@@ -19,6 +19,7 @@ import { toast } from '@/ui/hosts/toast';
 import { displayName, extensionOf, mediaExtension } from './export/files/paths';
 import { audioFacts, imageFacts, videoFacts, type Facts, type Hints } from './export/files/media';
 import { convertHeic } from './export/files/heic';
+import { openBytes } from './bake/files';
 import { grabFrameToFile } from './native/skiaVideo';
 import { mediaFolder } from './persistence';
 import { errorText, mediaLog } from './playback/log';
@@ -169,6 +170,37 @@ export const pickAudio: AssetService['pickAudio'] = async () => {
   ]);
   return sound ?? null;
 };
+
+const PROBE = 64 * 1024;
+
+/** Same length and the same bytes at the start, in the middle and at the end. Reading a whole video would take too long. */
+function sameContent(a: File, b: File): boolean {
+  if (!a.exists || !b.exists || a.size !== b.size) return false;
+  const [one, two] = [openBytes(a.uri), openBytes(b.uri)];
+  try {
+    return [0, Math.floor(a.size / 2), Math.max(0, a.size - PROBE)].every((offset) => {
+      const [x, y] = [one.read(offset, PROBE), two.read(offset, PROBE)];
+      return x.length === y.length && x.every((byte, i) => byte === y[i]);
+    });
+  } finally {
+    one.close();
+    two.close();
+  }
+}
+
+/**
+ * Brings a media file of another project into the open one. Returns the asset with its
+ * new place, or the one of `known` that holds the same file, or null if the file is gone.
+ */
+export async function adoptMedia(asset: MediaAsset, known: MediaAsset[]): Promise<MediaAsset | null> {
+  const original = new File(asset.uri);
+  if (!original.exists) return null;
+  const same = known.find((k) => k.kind === asset.kind && sameContent(original, new File(k.uri)));
+  if (same) return same;
+  const copy = new File(targetFolder(), `${createId('m')}.${mediaExtension(asset.kind, asset.uri, null)}`);
+  await bringIn(asset.uri, copy);
+  return { ...asset, uri: copy.uri };
+}
 
 export const grabFrame: AssetService['grabFrame'] = async (asset, sourceTime) => {
   if (asset.kind !== 'video') throw new Error('Only videos have frames to grab.');

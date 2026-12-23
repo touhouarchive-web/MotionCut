@@ -83,6 +83,7 @@ export class FakeCanvas {
   drawRRect(...a: unknown[]) { this.log('drawRRect', a); }
   drawPath(...a: unknown[]) { this.log('drawPath', a); }
   drawImageRectOptions(...a: unknown[]) { this.log('drawImageRectOptions', a); }
+  drawImageOptions(...a: unknown[]) { this.log('drawImageOptions', a); }
   paragraph(text: string) { this.log('paragraph', [text]); }
   /** Names of the calls that put something on the canvas or open a layer. */
   drawn(): string[] {

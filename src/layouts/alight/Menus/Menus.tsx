@@ -9,7 +9,7 @@ import { useSegmentEasing } from '@/ui';
 
 import * as act from '../common/actions';
 import { visibleTimes } from '../common/keyframes';
-import { COLOR_TAGS } from '../common/layerInfo';
+import { COLOR_TAGS, untagged } from '../common/layerInfo';
 import { getLayer, useLayer, useSelectedIds } from '../common/project';
 import { ALL_PARTS, partsOf, STYLE_PARTS } from '../presets/stylePresets';
 import { RAIL_WIDTH } from '../screen';
@@ -88,7 +88,7 @@ function layerItems(ids: ID[], layer: Layer | null, clipboard: Layer[], playback
       label: clipboard.length === 0 ? 'Paste' : `Paste ${many(clipboard.length)}`,
       icon: 'lucide:clipboard-paste',
       disabled: clipboard.length === 0,
-      onPress: () => act.paste(playback.getTime()),
+      onPress: () => void act.paste(playback.getTime()),
     },
     {
       id: 'pasteStyle',
@@ -146,11 +146,12 @@ function layerItems(ids: ID[], layer: Layer | null, clipboard: Layer[], playback
       id: 'tag',
       label: 'Colour tag',
       icon: 'lucide:tag',
-      items: COLOR_TAGS.map((tag) => ({
+      items: [{ value: untagged(layer), label: 'None' }, ...COLOR_TAGS].map((tag) => ({
         id: `tag-${tag.label}`,
         label: tag.label,
         icon: 'lucide:tag',
-        checked: getLayer(layer.id)?.colorTag.toUpperCase() === tag.value,
+        iconColor: tag.label === 'None' ? undefined : tag.value,
+        checked: getLayer(layer.id)?.colorTag.toUpperCase() === tag.value.toUpperCase(),
         onPress: () => useProjectStore.getState().updateLayer(layer.id, { colorTag: tag.value }),
       })),
     },
@@ -170,7 +171,7 @@ function copyItems(ids: ID[], clipboard: Layer[], playback: Playback): MenuItem[
       hint: clipboard.length > 0 ? 'At the playhead' : 'Nothing copied yet',
       icon: 'lucide:clipboard-paste',
       disabled: clipboard.length === 0,
-      onPress: () => act.paste(playback.getTime()),
+      onPress: () => void act.paste(playback.getTime()),
     },
   ];
 }

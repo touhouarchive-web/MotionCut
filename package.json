@@ -12,6 +12,7 @@
     "ios": "expo run:ios",
     "prebuild:android": "expo prebuild --platform android --clean",
     "typecheck": "tsc --noEmit",
+    "check:worklets": "node scripts/check-worklets.cjs",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
     "doctor": "npx --yes expo-doctor@latest",

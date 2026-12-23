@@ -45,7 +45,8 @@ export const DrawToolbar = memo(function DrawToolbar(props: Props) {
 
 function Bar({ mode, path, m, js }: Props) {
   const theme = useTheme();
-  const [lasso, setLasso] = useState(true);
+  // A mask that was begun with points in the other layout goes on with points.
+  const [lasso, setLasso] = useState(() => useEditorStore.getState().unfinishedPath === null);
 
   const isMask = mode === 'maskPath';
   const byNodes = mode === 'pen' || (isMask && !lasso);
@@ -72,6 +73,7 @@ function Bar({ mode, path, m, js }: Props) {
               m.lasso.value = !lasso;
               m.draft.value = null;
               m.node.value = -1;
+              js.keepPath(null);
             }}
             accessibilityLabel={lasso ? 'Place points instead' : 'Draw freehand instead'}
             testID="canvas-draw-tool"

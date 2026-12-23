@@ -11,6 +11,8 @@ import {
   positionMatrix,
 } from './evaluate';
 import type { GainLayer } from './evaluate';
+import { EFFECTS } from './effectRegistry';
+import { RATES } from './interpolation';
 import { DEFAULT_FOCAL_LENGTH, matrixToCorners, projectPoint, unprojectPoint } from './matrix';
 import type {
   Animatable,
@@ -311,6 +313,24 @@ describe('camera', () => {
   });
 });
 
+describe('clip animations about an edge', () => {
+  it('leave that edge where it is', () => {
+    const at = (preset: string, time: number, y: number) => {
+      const clip = video('v', 't0', 0, 4, { animations: { in: { preset, duration: 1 }, out: null, combo: null } });
+      const scene = sceneOf(comp('root', [track('t0')], [clip]));
+      const d = get(scene, 'v', time)!;
+      return { d, p: projectPoint(d.matrix, 0, (y * d.height) / 2) };
+    };
+    const rest = at('unfoldIn', 2, -1);
+    for (const time of [0.1, 0.3, 0.6]) {
+      const moving = at('unfoldIn', time, -1);
+      expect(moving.p.x).toBeCloseTo(rest.p.x, 3);
+      expect(moving.p.y).toBeCloseTo(rest.p.y, 3);
+      expect(moving.d.matrix).not.toEqual(rest.d.matrix);
+    }
+  });
+});
+
 describe('transitions', () => {
   const scene = sceneOf(
     comp('root', [track('t0')], [
@@ -486,6 +506,70 @@ describe('audio gain', () => {
         const t = i / 200 + 1e-4;
         expect(Math.abs(follow(points, Math.min(t, 10)) - audioGainAt(l, Math.min(t, 10)))).toBeLessThan(0.03);
       }
+    }
+  });
+});
+
+describe('effects whose speed has keyframes', () => {
+  const HOLD: Easing = { type: 'hold' };
+  const EASE: Easing = { type: 'bezier', p: [0.42, 0, 0.58, 1] };
+  /** Where an effect stands that goes `speed` rounds a second: time × speed, as the packs reckon it. */
+  const rounds = (key: string, a: Animatable) => {
+    const scene = stack((t) => shape('s', t, 100, { effects: [{ id: 'e', type: 'spin', enabled: true, preset: null, params: { [key]: a, blur: num(50) } }] }));
+    return (time: number) => {
+      const v = get(scene, 's', time)!.effects[0]!.params[key] as number;
+      return key === 'every' ? time / v : time * v;
+    };
+  };
+
+  it('goes on from where it is when the speed changes', () => {
+    const at = rounds('speed', keys([0, 1], [2, 3]));
+    expect(at(1)).toBeCloseTo(1.5, 6);
+    expect(at(2)).toBeCloseTo(4, 6);
+    // Three rounds a second from here, not 3 × the time so far.
+    expect(at(3)).toBeCloseTo(7, 6);
+    expect(at(7)).toBeCloseTo(19, 6);
+  });
+
+  it('stands still at speed 0 and comes back at a negative one', () => {
+    const at = rounds('speed', keys([1, 2], [2, 0], [4, 0], [5, -1]));
+    expect(at(0.5)).toBeCloseTo(1, 6);
+    expect(at(2)).toBeCloseTo(3, 6);
+    expect(at(3.3)).toBeCloseTo(3, 6);
+    expect(at(5)).toBeCloseTo(2.5, 6);
+    expect(at(6)).toBeCloseTo(1.5, 6);
+  });
+
+  it('never jumps, whatever the easing', () => {
+    for (const easing of [LINEAR, EASE, HOLD]) {
+      for (const key of ['speed', 'rate', 'bpm', 'every']) {
+        const at = rounds(key, keys([0.5, 2, easing], [1.5, 8, easing], [3, 1, easing]));
+        let last = at(0);
+        for (let t = 0.02; t < 6; t += 0.02) {
+          const now = at(t);
+          expect(now - last, `${key} ${t}`).toBeGreaterThan(0);
+          expect(now - last, `${key} ${t}`).toBeLessThan(0.02 * 8.2);
+          last = now;
+        }
+      }
+    }
+  });
+
+  it('counts from the start of the layer when keyframes lie before it', () => {
+    const at = rounds('speed', keys([-2, 1], [2, 5]));
+    expect(at(0)).toBe(0);
+    expect(at(1)).toBeCloseTo(3.5, 6);
+  });
+
+  it('leaves speeds without keyframes, and everything else, alone', () => {
+    const scene = stack((t) => shape('s', t, 100, { effects: [{ id: 'e', type: 'spin', enabled: true, preset: null, params: { speed: num(2), blur: keys([0, 0], [2, 100]) } }] }));
+    expect(get(scene, 's', 1)!.effects[0]!.params).toEqual({ speed: 2, blur: 50 });
+    expect(get(scene, 's', 5)!.effects[0]!.params).toEqual({ speed: 2, blur: 100 });
+  });
+
+  it('knows every speed there is by its name', () => {
+    for (const { type, params } of Object.values(EFFECTS)) {
+      for (const p of params) if (/speed|per (second|minute)|a second|frequency|seconds apart/i.test(p.label)) expect(RATES[p.key], `${type}.${p.key}`).toBeDefined();
     }
   });
 });

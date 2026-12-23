@@ -13,6 +13,7 @@ const perProject = {
   activeMaskId: null,
   fullscreen: false,
   drawMode: null,
+  unfinishedPath: null,
 } satisfies Partial<EditorStore>;
 
 export const useEditorStore = create<EditorStore>()((set) => ({
@@ -56,6 +57,7 @@ export const useEditorStore = create<EditorStore>()((set) => ({
   },
   toggle: (key) => set((s) => ({ [key]: !s[key] })),
   setDrawMode: (mode) => set({ drawMode: mode }),
+  keepUnfinishedPath: (drawing) => set({ unfinishedPath: drawing }),
   copyLayers: (layers) => set({ clipboard: JSON.parse(JSON.stringify(layers)) as typeof layers }),
   copyEasing: (easing) => set({ easingClipboard: JSON.parse(JSON.stringify(easing)) as typeof easing }),
   resetForProject: () => set({ ...perProject }),
@@ -65,4 +67,9 @@ export const useEditorStore = create<EditorStore>()((set) => ({
 useEditorStore.subscribe((s, before) => {
   if (s.drawMode !== 'editPath' && s.drawMode !== 'maskPath') return;
   if (s.selectedLayerIds[0] !== before.selectedLayerIds[0]) useEditorStore.setState({ drawMode: null });
+});
+
+/** Finished, cancelled or replaced by another tool: whichever way the pen is put down, its path goes. */
+useEditorStore.subscribe((s, before) => {
+  if (s.unfinishedPath && s.drawMode !== before.drawMode) useEditorStore.setState({ unfinishedPath: null });
 });

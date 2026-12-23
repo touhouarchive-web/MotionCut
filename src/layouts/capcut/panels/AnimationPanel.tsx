@@ -1,14 +1,14 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 
-import { ANIMATION_PRESETS } from '@/engine/animationPresets';
+import { ANIMATION_GROUPS, ANIMATION_PRESETS, type AnimationGroup } from '@/engine/animationPresets';
 import type { ClipAnimationSlot, Layer } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { formatDuration, haptics } from '@/ui';
 
 import { useGesture, useLayer } from '../state/hooks';
-import { PanelTabs, type TabOption, usePanelTab } from './frame';
+import { PanelTabs, SubTabs, type TabOption, usePanelTab } from './frame';
 import { LiveGrid } from './live/LiveGrid';
 import { type LiveTile, pictureScene, SCENE_SECONDS, textScene } from './live/scenes';
 import { useSample } from './live/useSample';
@@ -23,6 +23,8 @@ const SLOTS: TabOption<ClipAnimationSlot>[] = [
 const NONE = 'none';
 /** Part of the way through: the move is well under way and the picture still easy to make out. */
 const MOMENT: Record<ClipAnimationSlot, number> = { in: 0.3, out: 0.62, combo: 0.2 };
+const GROUPS: TabOption<AnimationGroup>[] = ANIMATION_GROUPS.map((g) => ({ value: g.id, label: g.label }));
+const groupOf = (preset: string | undefined): AnimationGroup => ANIMATION_PRESETS.find((p) => p.id === preset)?.group ?? 'basic';
 
 export function AnimationPanel({ layerId }: PanelProps) {
   const layer = useLayer(layerId);
@@ -32,7 +34,7 @@ export function AnimationPanel({ layerId }: PanelProps) {
   return (
     <View style={styles.root}>
       <PanelTabs tabs={SLOTS} value={slot} onChange={setSlot} tick />
-      <AnimationChoices layer={layer} slot={slot} />
+      <AnimationChoices key={slot} layer={layer} slot={slot} />
     </View>
   );
 }
@@ -45,9 +47,13 @@ export function AnimationChoices({ layer, slot }: { layer: Layer; slot: ClipAnim
   const words = layer.type === 'text';
   const width = sample?.width() ?? 1;
   const height = sample?.height() ?? 1;
+  const groups = GROUPS.filter((g) => ANIMATION_PRESETS.some((p) => p.slot === slot && p.group === g.value));
+  const [chosen, setGroup] = useState(() => groupOf(layer.animations[slot]?.preset));
+  // A caller may show another slot in the same place, and not every slot has every group.
+  const group = groups.some((g) => g.value === chosen) ? chosen : (groups[0]?.value ?? 'basic');
 
   const tiles = useMemo(() => {
-    const moves = ANIMATION_PRESETS.filter((p) => p.slot === slot).map((preset): LiveTile => {
+    const moves = ANIMATION_PRESETS.filter((p) => p.slot === slot && p.group === group).map((preset): LiveTile => {
       const seconds = slot === 'combo' ? preset.defaultDuration : 1;
       const dress = (l: Layer) => {
         l.animations[slot] = { preset: preset.id, duration: seconds };
@@ -61,7 +67,7 @@ export function AnimationChoices({ layer, slot }: { layer: Layer; slot: ClipAnim
       };
     });
     return [{ id: NONE, label: 'None', scene: null, time: 0 }, ...moves];
-  }, [slot, words, width, height]);
+  }, [slot, group, words, width, height]);
 
   const current = layer.animations[slot];
   const otherEnd = slot === 'in' ? layer.animations.out : slot === 'out' ? layer.animations.in : null;
@@ -88,7 +94,8 @@ export function AnimationChoices({ layer, slot }: { layer: Layer; slot: ClipAnim
 
   return (
     <View style={styles.root}>
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <SubTabs tabs={groups} value={group} onChange={setGroup} />
+      <ScrollView key={group} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <LiveGrid tiles={tiles} selected={[current?.preset ?? NONE]} onPress={pick} sample={sample} framed={words} />
       </ScrollView>
       {current ? (

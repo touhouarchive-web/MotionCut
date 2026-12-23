@@ -57,14 +57,18 @@ export const SpeedCurveEditor = memo(function SpeedCurveEditor({
   layerId,
   sourceSpan,
   height = 190,
+  compact = false,
 }: SpeedCurveEditorProps) {
   const theme = useTheme();
   const { time, getTime } = usePlayback();
   const timing = useTiming(layerId);
   const [width, setWidth] = useState(0);
   const plot = useMemo<Plot>(
-    () => ({ x: LEFT, y: 14, width: Math.max(1, width - LEFT - 16), height: height - 28 }),
-    [width, height],
+    () => {
+      const top = compact ? 27 : 14;
+      return { x: LEFT, y: top, width: Math.max(1, width - LEFT - 16), height: height - top - (compact ? 10 : 14) };
+    },
+    [width, height, compact],
   );
 
   // The points being shown. Only this component moves them; `speed` is followed when it changes outside.
@@ -213,9 +217,9 @@ export const SpeedCurveEditor = memo(function SpeedCurveEditor({
 
   return (
     <View style={styles.stack}>
-      <View style={styles.info}>
+      <View style={[styles.info, compact && styles.infoOver]} pointerEvents="none">
         <Txt size="sm" dim tabular numberOfLines={1} style={styles.grow}>
-          {point ? `Point ${selectedIndex + 1}: ${formatRate(point.rate)}` : 'Drag a point up for faster, down for slower'}
+          {point ? `Point ${selectedIndex + 1}: ${formatRate(point.rate)}` : 'Up is faster, down is slower'}
         </Txt>
         {span !== null ? (
           <Txt size="sm" tabular accessibilityLabel={`Length ${formatDuration(span)}, becomes ${formatDuration(retimedDuration(span, { mode: 'curve', ...curve }))}`}>
@@ -300,6 +304,7 @@ function clampRate(rate: number): number {
 const styles = StyleSheet.create({
   stack: { gap: tokens.space.sm },
   info: { flexDirection: 'row', alignItems: 'center', gap: tokens.space.sm, minHeight: 20 },
+  infoOver: { position: 'absolute', left: LEFT, right: 16, top: 2, zIndex: 1 },
   grow: { flex: 1 },
   rate: { position: 'absolute', left: 0, width: 28 },
   actions: { flexDirection: 'row', gap: tokens.space.sm },

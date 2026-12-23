@@ -32,7 +32,7 @@ export function EffectParams({ layerId, effect }: { layerId: ID; effect: Effect 
   const updateEffect = useProjectStore((s) => s.updateEffect);
   const def = EFFECTS[effect.type];
   return (
-    <View style={{ gap: tokens.space.sm }}>
+    <View style={{ gap: tokens.space.xxs }}>
       {def.params.map((param) => (
         <Fragment key={param.key}>
           {param.kind === 'color' ? (

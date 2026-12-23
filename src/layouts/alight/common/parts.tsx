@@ -27,12 +27,12 @@ export function Spread({ children }: { children: ReactNode }) {
   return <View style={styles.spread}>{children}</View>;
 }
 
-/** Explains an empty list or a control that doesn't apply. */
+/** Explains an empty list or a control that doesn't apply. With a button below, the picture makes way for it. */
 export function Empty({ icon, text, children }: { icon: string; text: string; children?: ReactNode }) {
   const theme = useTheme();
   return (
-    <View style={styles.empty}>
-      <Icon name={icon} size={28} color={theme.textFaint} />
+    <View style={[styles.empty, children ? styles.withButton : null]}>
+      {children ? null : <Icon name={icon} size={28} color={theme.textFaint} />}
       <Txt dim align="center">
         {text}
       </Txt>
@@ -111,6 +111,7 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: tokens.space.sm },
   spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: tokens.space.md },
   empty: { alignItems: 'center', gap: tokens.space.sm, paddingVertical: tokens.space.xl, paddingHorizontal: tokens.space.lg },
+  withButton: { paddingVertical: tokens.space.sm },
   tileCell: { padding: tokens.space.xs },
   tile: { alignItems: 'center', justifyContent: 'center', gap: 5, borderWidth: 1, paddingHorizontal: tokens.space.xs },
   faded: { opacity: 0.55 },

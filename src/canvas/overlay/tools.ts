@@ -134,6 +134,7 @@ export function finishTool(c: Ctx, f: Frame, tool: Tool): void {
     case 'pen': {
       const draft = c.m.draft.value;
       if (draft !== null && draft.closing) sendPen(c, f, { ...draft, path: { ...draft.path, closed: true } });
+      else scheduleOnRN(c.js.keepPath, draft);
       break;
     }
     default:

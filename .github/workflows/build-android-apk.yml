@@ -52,6 +52,9 @@ jobs:
       - name: Type check
         run: npm run typecheck 2>&1 | tee "$LOG_DIR/typecheck.log"
 
+      - name: Worklet check
+        run: npm run check:worklets 2>&1 | tee "$LOG_DIR/worklets.log"
+
       - name: Unit tests
         run: npm test 2>&1 | tee "$LOG_DIR/tests.log"
 

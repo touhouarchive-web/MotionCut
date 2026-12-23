@@ -44,6 +44,7 @@ function Row({
   linkedPaths = NO_PATHS,
   keyframes = true,
   allowBeyondRange = false,
+  stacked = false,
   onEditCurve,
   disabled = false,
   testID,
@@ -136,25 +137,27 @@ function Row({
   };
 
   return (
-    <View style={styles.row} testID={testID}>
-      <Txt size="sm" dim numberOfLines={2} style={styles.label}>
-        {label}
-      </Txt>
-      <Slider
-        value={shown}
-        liveValue={live}
-        min={min}
-        max={max}
-        step={step}
-        defaultValue={defaultValue}
-        bipolar={bipolar}
-        disabled={blocked}
-        onBegin={writer.begin}
-        onChange={onChange}
-        onChangeUI={onUI ? preview : undefined}
-        onEnd={onEnd}
-        accessibilityLabel={label}
-      />
+    <View style={[styles.row, stacked && styles.stacked]} testID={testID}>
+      <View style={stacked ? styles.above : styles.beside}>
+        <Txt size="sm" dim numberOfLines={stacked ? 1 : 2} style={stacked ? styles.labelAbove : styles.label}>
+          {label}
+        </Txt>
+        <Slider
+          value={shown}
+          liveValue={live}
+          min={min}
+          max={max}
+          step={step}
+          defaultValue={defaultValue}
+          bipolar={bipolar}
+          disabled={blocked}
+          onBegin={writer.begin}
+          onChange={onChange}
+          onChangeUI={onUI ? preview : undefined}
+          onEnd={onEnd}
+          accessibilityLabel={label}
+        />
+      </View>
       <Pressable
         onPress={() => void typeValue()}
         disabled={blocked}
@@ -163,6 +166,7 @@ function Row({
         accessibilityHint="Type an exact value"
         style={({ pressed }) => [
           styles.value,
+          stacked && styles.valueLow,
           { backgroundColor: pressed ? theme.raisedHi : theme.raised, borderRadius: Math.min(theme.radius, 8) },
           blocked && styles.blocked,
         ]}
@@ -191,6 +195,12 @@ const VALUE_SLOP = { top: 7, bottom: 7 };
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', minHeight: tokens.hit },
   label: { width: 72, paddingRight: 6 },
+  /** The number and the diamond stay level with the track. */
+  stacked: { alignItems: 'flex-end' },
+  above: { flex: 1, minWidth: 0 },
+  beside: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
+  labelAbove: { height: 15, lineHeight: 15, marginBottom: -8, paddingLeft: 9 },
+  valueLow: { marginBottom: (tokens.hit - 26) / 2 },
   value: { width: 52, height: 26, alignItems: 'center', justifyContent: 'center', marginLeft: 2 },
   blocked: { opacity: 0.4 },
   noKeyframe: { width: tokens.space.sm },

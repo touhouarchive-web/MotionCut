@@ -126,7 +126,7 @@ describe('on the UI runtime', () => {
       }).map(([key, value]) => [key, cell(value)]),
     ) as Record<string, { value: unknown }>;
     const js = Object.fromEntries(
-      ['select', 'leaveMask', 'pause', 'tick', 'hint', 'beginEdit', 'liveEdit', 'press', 'finishEdit', 'finishStroke', 'finishPen'].map(
+      ['select', 'leaveMask', 'pause', 'tick', 'hint', 'beginEdit', 'liveEdit', 'press', 'finishEdit', 'finishStroke', 'finishPen', 'keepPath'].map(
         (name) => [name, { name }],
       ),
     );

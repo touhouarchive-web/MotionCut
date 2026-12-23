@@ -280,7 +280,6 @@ export type TransitionButtonProps = {
   /** Height of the row, to centre the button. */
   height: number;
   onPress: (layer: Layer) => void;
-  size?: number;
   top?: number;
 };
 export type BadgeProps = { layer: Layer; color?: string };

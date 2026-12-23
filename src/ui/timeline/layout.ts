@@ -306,6 +306,16 @@ export function handleInset(barWidth: number): number {
   return clamp((barWidth - MIN_GRIP) / 2, 0, 14);
 }
 
+/**
+ * The button on a cut, by the width of the shorter clip beside it: full size,
+ * then a dot, then nothing, so that a clip between two cuts can still be seen
+ * and tapped. `hit` lies half on each clip.
+ */
+export function cutButton(clipWidth: number): { face: number; hit: number } | null {
+  if (clipWidth >= 80) return { face: 22, hit: 40 };
+  return clipWidth >= 40 ? { face: 10, hit: 24 } : null;
+}
+
 /** Extra touch width on each side of a bar narrower than `min`. */
 export function tapSlop(barWidth: number, min = 28): number {
   'worklet';

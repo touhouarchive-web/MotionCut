@@ -328,6 +328,14 @@ impl Store {
                         &self.paint(&a[6]),
                     );
                 }
+                "drawImage" => {
+                    canvas.draw_image_with_sampling_options(
+                        &self.images[&a[1].as_u64().unwrap()],
+                        (f(&a[2]), f(&a[3])),
+                        sampling(&a[4], &a[5]),
+                        Some(&self.paint(&a[6])),
+                    );
+                }
                 "paragraph" => {
                     self.paragraphs[&a[1].as_u64().unwrap()].paint(canvas, Point::new(f(&a[2]), f(&a[3])));
                 }

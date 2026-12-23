@@ -122,6 +122,8 @@ export type Bridge = {
   finishEdit: (edit: StoreEdit | null) => void;
   finishStroke: (draft: Draft, compId: ID, time: number, tolerance: number, closeDistance: number) => void;
   finishPen: (draft: Draft, compId: ID, time: number) => void;
+  /** After every change to the pen path in progress: another canvas may have to go on with it. */
+  keepPath: (draft: Draft | null) => void;
   /** Mirrors what the drawing toolbar shows. */
   nodeInfo: (selected: number, count: number, smooth: boolean) => void;
 };

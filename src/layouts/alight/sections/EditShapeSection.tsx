@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { valueAt } from '@/engine/propertyPath';
-import type { ShapeKind, ShapeLayer, Stroke } from '@/engine/types';
+import type { Fill, ShapeKind, ShapeLayer, Stroke } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { usePlayback } from '@/media/PlaybackProvider';
@@ -60,14 +60,17 @@ export function EditShapeSection({ layerId }: SectionProps) {
   const layer = useLayerOf(layerId, 'shape');
   const [tab, setTab] = useState<Tab>('geometry');
   useRailTarget(layer && targetOf(tab, layer));
+  /** What a hidden fill was, to bring that back. */
+  const shownFill = useRef<Fill['type']>('solid');
   if (!layer) return null;
+  if (layer.fill.type !== 'none') shownFill.current = layer.fill.type;
   return (
     <Stack>
       <Segmented options={TABS} value={tab} onChange={setTab} size="sm" scroll accessibilityLabel="Shape settings" />
       {tab === 'geometry' ? <Geometry layer={layer} /> : null}
       {tab === 'fill' ? <FillControls layer={layer} /> : null}
       {tab === 'stroke' ? <StrokeControls layer={layer} detailed /> : null}
-      {tab === 'trim' ? <Trim layer={layer} /> : null}
+      {tab === 'trim' ? <Trim layer={layer} shownFill={shownFill.current} /> : null}
       {tab === 'points' ? <Points layer={layer} /> : null}
     </Stack>
   );
@@ -120,7 +123,7 @@ function Geometry({ layer }: { layer: ShapeLayer }) {
   );
 }
 
-function Trim({ layer }: { layer: ShapeLayer }) {
+function Trim({ layer, shownFill }: { layer: ShapeLayer; shownFill: Fill['type'] }) {
   const updateLayer = useProjectStore((s) => s.updateLayer);
   const patchStroke = (patch: Partial<Stroke>) =>
     updateLayer<ShapeLayer>(layer.id, { stroke: { ...layer.stroke, ...patch } });
@@ -142,7 +145,7 @@ function Trim({ layer }: { layer: ShapeLayer }) {
         label="Show the fill"
         hint="Hide it to see only the line being drawn"
         value={layer.fill.type !== 'none'}
-        onChange={(on) => updateLayer<ShapeLayer>(layer.id, { fill: { ...layer.fill, type: on ? 'solid' : 'none' } })}
+        onChange={(on) => updateLayer<ShapeLayer>(layer.id, { fill: { ...layer.fill, type: on ? shownFill : 'none' } })}
       />
     </View>
   );
@@ -156,6 +159,11 @@ function Points({ layer }: { layer: ShapeLayer }) {
   const setDrawMode = useEditorStore((s) => s.setDrawMode);
   const { path, kind } = layer.shape;
   const editing = drawMode === 'editPath';
+  const hasPoints = kind === 'path' && path !== null;
+  // Undo can take the points away while they are being edited.
+  useEffect(() => {
+    if (editing && !hasPoints) setDrawMode(null);
+  }, [editing, hasPoints, setDrawMode]);
 
   if (kind !== 'path' || !path) {
     const convert = () => {

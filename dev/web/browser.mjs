@@ -72,6 +72,9 @@ export async function openApp({ dir = '/tmp/mc-web', width = 392, height = 850, 
     hasTouch: true,
   });
   const page = await context.newPage();
+  // React's development build writes the props of every component into the browser's performance log. With a Skia picture
+  // among them that is all of CanvasKit: gigabytes, until the tab crashes. A release build has no such log.
+  await page.addInitScript(() => { console.timeStamp = undefined; });
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: INSETS });
   const log = [];

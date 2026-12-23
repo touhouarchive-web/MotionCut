@@ -19,6 +19,7 @@ describe('move & transform', () => {
       expect(fromShown(key, toShown(key, 3.25, canvas), canvas)).toBeCloseTo(3.25);
     }
     expect(shownText(-0.001)).toBe('0.00');
+    expect(fromShown('skewX', 120, canvas)).toBe(85);
   });
 
   it('moves slower than the finger', () => {
@@ -36,6 +37,16 @@ describe('move & transform', () => {
     const free = swipe('scale', 0, { ...base, scaleX: -1 }, 130, 0, 4, false);
     expect(free.scaleX).toBeCloseTo(-2);
     expect(free.scaleY).toBeCloseTo(2);
+  });
+
+  it('shrinks a layer to nothing and grows it back from there', () => {
+    const gone = swipe('scale', 0, { ...base, scaleX: 1, scaleY: 1 }, -240, 0, 4, true);
+    expect(gone).toEqual({ scaleX: 0, scaleY: 0 });
+    const back = swipe('scale', 0, { ...base, scaleX: 0, scaleY: 0 }, 130 / Math.LN2, 0, 4, true);
+    expect(back.scaleX).toBeCloseTo(1);
+    expect(back.scaleY).toBeCloseTo(1);
+    const there = swipe('scale', 0, { ...base, scaleX: 0.4, scaleY: 0.4 }, 200, 0, 4, true);
+    expect(swipe('scale', 0, { ...base, ...there }, -200, 0, 4, true).scaleX).toBeCloseTo(0.4);
   });
 
   it('moves the pivot without moving the picture', () => {

@@ -9,7 +9,7 @@ import { Icon, IconButton, tokens, Txt, useTheme } from '@/ui';
 import { Stack } from '../common/parts';
 import { useLayer } from '../common/project';
 import { useRailTarget } from '../Dock/rail';
-import { SectionScroll } from '../Dock/sectionScroll';
+import { SectionPanel } from '../Dock/sectionPanel';
 import { useAlightUi } from '../state/alightUi';
 import { effectName, EffectParams, effectTarget } from './EffectParams';
 import type { SectionProps } from './types';
@@ -24,7 +24,7 @@ export function EffectsSection({ layerId }: SectionProps) {
   const setBrowser = useAlightUi((s) => s.setBrowser);
   const open = layer?.effects.find((e) => e.id === openId) ?? null;
   useRailTarget(open && effectTarget(open));
-  const scrollTo = useContext(SectionScroll);
+  const { scrollTo } = useContext(SectionPanel);
   /** The effects that were here before; the one that is added comes into view. */
   const known = useRef(new Set(layer?.effects.map((e) => e.id)));
   if (!layer) return null;

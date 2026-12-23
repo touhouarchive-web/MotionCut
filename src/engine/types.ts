@@ -14,6 +14,8 @@
  * - Scale 1 = 100%. Angles are in degrees, clockwise. Opacity is 0..1.
  */
 
+import type { PackEffectType } from './effects';
+
 export const SCHEMA_VERSION = 1;
 
 export type ID = string;
@@ -144,7 +146,7 @@ export type Matte = { layerId: ID; mode: MatteMode };
 
 // ───────────────────────────── Effects ─────────────────────────────
 
-export type EffectType =
+export type CoreEffectType =
   | 'gaussianBlur'
   | 'directionalBlur'
   | 'zoomBlur'
@@ -161,6 +163,8 @@ export type EffectType =
   | 'wave'
   | 'glitch'
   | 'mosaicTile';
+/** The packs in `effects/` add many more. */
+export type EffectType = CoreEffectType | PackEffectType;
 
 /**
  * Parameter keys, ranges and defaults live in `effectRegistry.ts`. `preset` is
@@ -199,7 +203,17 @@ export type TransitionType =
   | 'zoomIn'
   | 'zoomOut'
   | 'spin'
-  | 'blur';
+  | 'blur'
+  // The rest combine both pictures in a shader. Labels and groups: transitionList.ts.
+  | 'lumaFade' | 'ink' | 'wipeUp' | 'wipeDown'
+  | 'whipLeft' | 'whipRight' | 'whipUp' | 'whipDown' | 'pushBounce' | 'stackSlide' | 'splitDoors' | 'slices' | 'jellySlide' | 'frameRoll'
+  | 'pullIn' | 'pullOut' | 'zoomThrough' | 'punchZoom'
+  | 'whirlRight' | 'whirlLeft' | 'cubeTurn' | 'cardFlip' | 'fold'
+  | 'smear' | 'radialBlur' | 'lensBlur'
+  | 'flash' | 'lightLeak' | 'filmBurn' | 'burnAway' | 'lightSweep'
+  | 'glitchCut' | 'rgbSplit' | 'pixelate' | 'shakeCut' | 'tvStatic'
+  | 'iris' | 'diamond' | 'heart' | 'star' | 'clock' | 'blinds' | 'stripes' | 'checker' | 'honeycomb'
+  | 'ripple' | 'twirl' | 'liquid' | 'drip' | 'pageTurn' | 'stretch' | 'glassBars' | 'shatter';
 /** Belongs to the outgoing clip, centred on the cut to the next clip on the same track. */
 export type Transition = { type: TransitionType; duration: number };
 

@@ -60,7 +60,11 @@ export function AlightMotionLayout({ onClose, onExport }: AlightMotionLayoutProp
   const docked = layer !== null && (state === 'layer' || state === 'section' || state === 'curve');
 
   useBackNavigation(onClose, ids.length > 0);
-  useEffect(() => () => useAlightUi.getState().closeAll(), []);
+  useEffect(() => {
+    // A mask that is being drawn in the other layout belongs to this section.
+    if (useEditorStore.getState().drawMode === 'maskPath') useAlightUi.getState().openSection('masks');
+    return () => useAlightUi.getState().closeAll();
+  }, []);
   useEffect(() => {
     const ui = useAlightUi.getState();
     // Nothing that belongs to a selected layer outlives its selection, and the drawer makes way for one.

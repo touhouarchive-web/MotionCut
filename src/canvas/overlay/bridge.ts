@@ -197,6 +197,12 @@ export function createBridge(ports: BridgePorts): Bridge & { dispose: () => void
       finishDraft(draft, created);
     },
 
+    keepPath: (draft) => {
+      useEditorStore.getState().keepUnfinishedPath(
+        draft && draft.path.nodes.length > 0 ? { maskLayerId: draft.maskLayerId, maskId: draft.maskId, path: draft.path } : null,
+      );
+    },
+
     /** The canvas is going away: keep what was dragged and don't leave the history paused. */
     dispose: () => {
       flush();

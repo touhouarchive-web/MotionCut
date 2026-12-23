@@ -61,6 +61,11 @@ export const pickAudio: AssetService['pickAudio'] = async () => {
   return file ? fromFile(file) : null;
 };
 
+/** Blob URLs belong to the page, not to a project. */
+export async function adoptMedia(asset: MediaAsset, known: MediaAsset[]): Promise<MediaAsset | null> {
+  return known.find((k) => k.uri === asset.uri) ?? asset;
+}
+
 export const grabFrame: AssetService['grabFrame'] = async (asset, sourceTime) => {
   const video = document.createElement('video');
   video.muted = true;

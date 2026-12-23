@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react';
+import { memo, type ReactNode, useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { LayoutSwitcher } from '@/app/LayoutSwitcher';
@@ -41,6 +41,18 @@ function Name({ text, onPress, label, testID }: { text: string; onPress: () => v
   );
 }
 
+/**
+ * This bar appears where the layer's buttons were. The second tap of a hasty double tap on the bin
+ * or the arrow must not open the settings or close the project.
+ */
+const SETTLE_MS = 400;
+function useSettled(): (action: () => void) => () => void {
+  const since = useRef(Date.now());
+  return useCallback((action) => () => {
+    if (Date.now() - since.current > SETTLE_MS) action();
+  }, []);
+}
+
 function ProjectBar({ height, width, onLeave, onExport }: Omit<Props, 'state'>) {
   const theme = useTheme();
   const comp = useActiveComp();
@@ -51,12 +63,13 @@ function ProjectBar({ height, width, onLeave, onExport }: Omit<Props, 'state'>) 
   const leave = useGuarded(onLeave);
   const exporting = useGuarded(onExport, 800);
   const renameIt = useGuarded(renameProject);
+  const settled = useSettled();
   return (
     <Bar height={height} color={theme.surface}>
       <IconButton
         icon={inGroup ? 'lucide:arrow-left' : 'lucide:log-out'}
         size={22}
-        onPress={leave.run}
+        onPress={settled(leave.run)}
         style={inGroup ? undefined : styles.mirrored}
         accessibilityLabel={inGroup ? 'Leave this group' : 'Close project'}
         testID="alight-back"
@@ -71,11 +84,11 @@ function ProjectBar({ height, width, onLeave, onExport }: Omit<Props, 'state'>) 
           </Txt>
         </View>
       ) : (
-        <Name text={projectName} onPress={renameIt.run} label={`${projectName}. Rename the project`} testID="alight-title" />
+        <Name text={projectName} onPress={settled(renameIt.run)} label={`${projectName}. Rename the project`} testID="alight-title" />
       )}
       <LayoutSwitcher size={width < 480 ? 'compact' : 'regular'} />
-      <IconButton icon="lucide:settings" size={22} onPress={() => setSettingsOpen(!settingsOpen)} active={settingsOpen} accessibilityLabel="Project settings" testID="alight-settings" />
-      <IconButton icon="lucide:square-arrow-out-up-right" size={21} onPress={exporting.run} accessibilityLabel="Export video" testID="alight-export" />
+      <IconButton icon="lucide:settings" size={22} onPress={settled(() => setSettingsOpen(!settingsOpen))} active={settingsOpen} accessibilityLabel="Project settings" testID="alight-settings" />
+      <IconButton icon="lucide:square-arrow-out-up-right" size={21} onPress={settled(exporting.run)} accessibilityLabel="Export video" testID="alight-export" />
     </Bar>
   );
 }

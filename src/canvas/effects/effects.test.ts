@@ -1,3 +1,4 @@
+import glyphs from '@/ui/lucideGlyphs.json';
 import { describe, expect, it, vi } from 'vitest';
 import { EFFECTS, FILTER_PRESETS } from '@/engine/effectRegistry';
 import type { EffectType, ResolvedEffect, TransitionType } from '@/engine/types';
@@ -5,15 +6,20 @@ import { FILTER_LOOKS, gradeUniforms } from '../colorMatrix';
 import { programSource, SHADERS } from '../shaders/sksl';
 import type { ShaderKey } from '../shaders/sksl';
 import { buildEffects, growSteps, sameGraph } from './graph';
-import type { FilterInput } from './graph';
 import { invert3, mapBox, mul3, rasterScale } from './space';
 import type { Box, Mat3 } from './space';
-import { pairMode, transitionSide } from './transitions';
+import { TRANSITION_GROUPS, TRANSITION_LIST } from '@/engine/transitionList';
+import type { FilterInput, FilterNode } from './nodes';
+import { needsBoth, pairMode, transitionSide } from './transitions';
+import { mixPair } from './transitionShaders';
 
 vi.mock('@shopify/react-native-skia', () => import('./fakeSkia'));
 
 const box: Box = [-540, -960, 540, 960];
 const context = { k: 1, box, ink: box, opaque: false, fills: false, time: 1.23 };
+
+/** Effects that change nothing until a slider moves, with a setting that does. */
+const STARTS_NEUTRAL: Partial<Record<EffectType, Record<string, number>>> = { colorAdjust: { hue: 30 }, mirrorShift: { horizontal: 42 } };
 
 function resolved(type: EffectType, overrides: Record<string, number | string> = {}): ResolvedEffect {
   const params: ResolvedEffect['params'] = {};
@@ -58,8 +64,10 @@ describe('shaders', () => {
   it('get as many uniforms and inputs as they declare, for every effect', () => {
     for (const type of Object.keys(EFFECTS) as EffectType[]) {
       for (const opaque of [false, true]) {
-        const params: Record<string, number> = type === 'colorAdjust' ? { hue: 30 } : {};
-        const { node } = buildEffects([resolved(type, params)], { ...context, opaque });
+        const params = STARTS_NEUTRAL[type] ?? {};
+        // Glitches rest between bursts: take the first moment at which something happens.
+        let node: FilterInput = null;
+        for (let i = 0; i < 60 && !node; i++) node = buildEffects([resolved(type, params)], { ...context, opaque, time: 1.23 + i * 0.137 }).node;
         expect(node, type).not.toBeNull();
         walk(node, (n) => {
           if (n.op !== 'shader') return;
@@ -125,7 +133,8 @@ describe('buildEffects', () => {
     expect(sameGraph(null, null)).toBe(true);
     for (const e of all) {
       expect(sameGraph(at([e]), at([e])), e.type).toBe(true);
-      expect(sameGraph(at([e]), null), e.type).toBe(false);
+      // Glitches and flashes come in bursts: at rest they are no step at all.
+      expect(sameGraph(at([e]), null), e.type).toBe(at([e]) === null);
       for (const p of EFFECTS[e.type].params) {
         if (p.kind === 'color' || typeof p.default !== 'number') continue;
         const other = { ...e, params: { ...e.params, [p.key]: p.default === p.max ? p.min : p.max } };
@@ -133,6 +142,24 @@ describe('buildEffects', () => {
         if (JSON.stringify(node) !== JSON.stringify(at([e]))) expect(sameGraph(at([e]), node), `${e.type} ${p.key}`).toBe(false);
       }
     }
+  });
+
+  it('has no effect that never does anything', () => {
+    const still = (Object.keys(EFFECTS) as EffectType[]).filter((type) => {
+      for (let i = 0; i < 60; i++) if (buildEffects([resolved(type)], { ...context, time: i * 0.137 }).node) return false;
+      return !STARTS_NEUTRAL[type];
+    });
+    expect(still).toEqual([]);
+  });
+
+  it('compares long stacks of effects without redoing shared steps', () => {
+    // Every step reads the one before it three times: 3^60 paths, 60 steps.
+    const stack = () => {
+      let node: FilterInput = null;
+      for (let i = 0; i < 60; i++) node = { op: 'shader', keys: ['grain'], uniforms: [i], reach: 1, inputs: [node, node, node], bounds: null };
+      return node;
+    };
+    expect(sameGraph(stack(), stack())).toBe(true);
   });
 
   it('grows outlines in steps that leave no holes', () => {
@@ -152,17 +179,28 @@ describe('filters', () => {
   it('have a look for every preset', () => {
     for (const { id } of FILTER_PRESETS) {
       if (id === 'none') expect(gradeUniforms(id, 1)).toBeNull();
-      else expect(gradeUniforms(id, 1), id).toHaveLength(24);
+      else {
+        const uniforms = gradeUniforms(id, 1)!;
+        expect(uniforms, id).toHaveLength(SHADERS.grade.uniforms * 4);
+        expect(uniforms.every(Number.isFinite), id).toBe(true);
+      }
     }
     expect(Object.keys(FILTER_LOOKS)).toHaveLength(FILTER_PRESETS.length - 1);
+  });
+
+  it('have names of their own that fit under a thumbnail, and a group', () => {
+    expect(new Set(FILTER_PRESETS.map((p) => p.id)).size).toBe(FILTER_PRESETS.length);
+    expect(new Set(FILTER_PRESETS.map((p) => p.label)).size).toBe(FILTER_PRESETS.length);
+    for (const { id, label, group } of FILTER_PRESETS) {
+      expect(label.length, id).toBeLessThanOrEqual(14);
+      expect(group === null, id).toBe(id === 'none');
+    }
   });
 });
 
 describe('transitions', () => {
-  const types: TransitionType[] = [
-    'dissolve', 'fadeBlack', 'fadeWhite', 'slideLeft', 'slideRight', 'slideUp', 'slideDown', 'wipeLeft', 'wipeRight',
-    'zoomIn', 'zoomOut', 'spin', 'blur',
-  ];
+  const all: TransitionType[] = TRANSITION_LIST.map((t) => t.id);
+  const types = all.filter((t) => !needsBoth(t, true));
   const same = (m: Mat3 | null) => m === null || [1, 0, 0, 0, 1, 0, 0, 0, 1].every((v, i) => Math.abs(m[i]! - v) < 1e-6);
 
   it('start with the old clip untouched and end with the new one', () => {
@@ -177,6 +215,59 @@ describe('transitions', () => {
         if (side.clip) expect(side.clip, type).toEqual([0, 0, 1080, 1920]);
       }
     }
+  });
+
+  it('are in a list with names, groups and pictures', () => {
+    expect(all.length).toBeGreaterThanOrEqual(45);
+    for (const t of ['dissolve', 'fadeBlack', 'fadeWhite', 'slideLeft', 'slideRight', 'slideUp', 'slideDown', 'wipeLeft', 'wipeRight', 'zoomIn', 'zoomOut', 'spin', 'blur']) {
+      expect(all).toContain(t);
+    }
+    for (const g of TRANSITION_GROUPS) expect(TRANSITION_LIST.filter((t) => t.group === g.id).length, g.id).toBeGreaterThan(2);
+    for (const t of TRANSITION_LIST) {
+      expect(t.icon.replace('lucide:', '') in glyphs, t.id).toBe(true);
+      expect(t.label.length, t.id).toBeLessThanOrEqual(16);
+      expect(t.seconds, t.id).toBeGreaterThan(0.3);
+    }
+    expect(new Set(TRANSITION_LIST.map((t) => t.label)).size).toBe(all.length);
+  });
+
+  describe('with both pictures in one shader', () => {
+    const incoming = { op: 'picture', picture: {}, box: [0, 0, 540, 960] } as unknown as FilterNode;
+    const at = (type: TransitionType, p: number, window: Box = [0, 0, 540, 960]) =>
+      mixPair(type, p, { window, frame: [0, 0, 540, 960], solid: true }, incoming);
+    const steps = (node: FilterInput): Extract<FilterNode, { op: 'shader' }>[] =>
+      node?.op === 'shader' ? [node, ...node.inputs.flatMap(steps)] : [];
+
+    it('give each program the numbers it expects, at any moment and in any window', () => {
+      for (const type of all.filter((t) => needsBoth(t, false))) {
+        for (const window of [[0, 0, 540, 960], [0, 330, 540, 634], [300, 80, 480, 181]] as Box[]) {
+          for (let i = 1; i < 100; i++) {
+            const passes = steps(at(type, i / 100, window));
+            expect(passes.length, type).toBeLessThanOrEqual(2);
+            for (const n of passes) {
+              expect(n.uniforms.length, `${type}: ${n.keys}`).toBe(SHADERS[n.keys[0]!].uniforms * 4);
+              for (const u of n.uniforms) expect(Number.isFinite(u), `${type} at ${i / 100}: ${n.uniforms}`).toBe(true);
+              expect(n.reach).toBeGreaterThanOrEqual(0);
+            }
+          }
+        }
+      }
+    });
+
+    it('depend on the progress only', () => {
+      for (const type of all.filter((t) => needsBoth(t, true))) {
+        const before = JSON.stringify(at(type, 0.3));
+        at(type, 0.9);
+        expect(JSON.stringify(at(type, 0.3)), type).toBe(before);
+        expect(JSON.stringify(at(type, 0.6)), type).not.toBe(before);
+      }
+    });
+
+    it('leave a clip without a partner alone until the cut', () => {
+      expect(transitionSide('ripple', 'out', 0.4, 100, 100)).toMatchObject({ alpha: 1, move: null });
+      expect(transitionSide('ripple', 'out', 0.6, 100, 100).alpha).toBe(0);
+      expect(transitionSide('ripple', 'in', 0.6, 100, 100).alpha).toBe(1);
+    });
   });
 
   it('cross at full strength', () => {

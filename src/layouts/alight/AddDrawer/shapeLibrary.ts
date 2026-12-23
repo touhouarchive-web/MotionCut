@@ -311,7 +311,8 @@ function scalePath(path: VectorPath, size: number): VectorPath {
 
 /** What a new layer of this shape needs: arguments for `addShapeLayer`, values, and whether it is only a line. */
 export function shapeRecipe(def: ShapeDef, size: number, color: string) {
-  const values: Record<PropertyPath, number | string> = { 'fill.color': color, 'stroke.color': color };
+  // A filled shape keeps the default outline colour, or its outline couldn't be told from the fill.
+  const values: Record<PropertyPath, number | string> = def.line === undefined ? { 'fill.color': color } : { 'fill.color': color, 'stroke.color': color };
   if (def.kind !== 'path') {
     values['shape.width'] = Math.round(size * (def.size?.w ?? 1));
     values['shape.height'] = Math.round(size * (def.size?.h ?? 1));

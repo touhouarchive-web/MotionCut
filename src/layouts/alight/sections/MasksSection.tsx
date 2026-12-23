@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { useLayoutModeStore } from '@/engine/layoutModeStore';
 import { maskPath } from '@/engine/propertyPath';
 import type { ID, Layer, Mask, MaskKind, MaskMode } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
@@ -48,12 +49,14 @@ export function MasksSection({ layerId }: SectionProps) {
   // The canvas shows handles for the active mask only while this section is open.
   const firstId = layer?.masks[0]?.id ?? null;
   useEffect(() => {
-    const { activeMaskId: current } = useEditorStore.getState();
-    if (current === null && firstId !== null) setActiveMask(firstId);
+    const { activeMaskId: current, drawMode } = useEditorStore.getState();
+    if (current === null && firstId !== null && drawMode !== 'maskPath') setActiveMask(firstId);
   }, [firstId, setActiveMask]);
   useEffect(
     () => () => {
       const editor = useEditorStore.getState();
+      // The other layout goes on with the drawing.
+      if (editor.drawMode === 'maskPath' && useLayoutModeStore.getState().mode !== 'alight_motion') return;
       editor.setActiveMask(null);
       if (editor.drawMode === 'maskPath') editor.setDrawMode(null);
     },

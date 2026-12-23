@@ -3,7 +3,22 @@
 A video and motion-graphics editor for Android phones. One editing engine sits under two
 interchangeable layouts, so you can switch between them without losing your project.
 
-The app is in development.
+## What it does
+
+- **Two layouts, one project.** A clip-based layout for fast cutting and a layer-based layout for
+  animation. Switch at any time from the top bar.
+- **Editing.** Magnetic main track, overlays, split, trim, speed ramps, reverse, freeze, crop,
+  copy between projects, groups, and undo that takes back one gesture at a time.
+- **Animation.** Keyframes on position, scale, rotation, opacity, masks, colours, text and every
+  effect setting, with a curve editor. Parenting, a 3D camera, vector shapes and a drawing pen.
+- **Effects.** About 250 in twelve categories, from light leaks, VHS and speed lines to shakes and
+  neon outlines, plus 49 one-tap looks. 75 colour filters, 66 transitions, and in, out and loop animations.
+- **Compositing.** Blend modes, masks, mattes, chroma key and adjustment layers.
+- **Sound.** Volume keyframes, fades, waveforms and beat marks.
+- **Export.** MP4 up to 4K at 60 frames a second on phones whose encoder can do it. The export is
+  drawn by the same code as the preview.
+
+Everything runs on the phone. Projects and videos stay there.
 
 ## Get the app on your phone
 

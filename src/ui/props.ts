@@ -268,6 +268,8 @@ export type PropertySliderProps = {
   keyframes?: boolean;
   /** Typed values may go past min / max. Default false. */
   allowBeyondRange?: boolean;
+  /** The name stands over the slider instead of before it, for narrow panels. Default false. */
+  stacked?: boolean;
   /** Adds "Edit curve" to the keyframe button's long-press menu. */
   onEditCurve?: () => void;
   disabled?: boolean;
@@ -551,4 +553,6 @@ export type SpeedCurveEditorProps = {
   /** Used source range in seconds. Default: from the layer. */
   sourceSpan?: number;
   height?: number;
+  /** The line of text lies over the top of the graph instead of taking room above it. Default false. */
+  compact?: boolean;
 };

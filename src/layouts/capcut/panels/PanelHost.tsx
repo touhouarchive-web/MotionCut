@@ -39,8 +39,15 @@ export function PanelHost({
       setSettled(null);
       return;
     }
-    const timer = setTimeout(() => setSettled(panel), DOUBLE_TAP_MS);
-    return () => clearTimeout(timer);
+    // Counted from the first frame it is on screen: a panel full of live tiles takes a while to get there.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => setSettled(panel), DOUBLE_TAP_MS);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [panel]);
 
   if (!panel) return null;

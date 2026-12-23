@@ -304,7 +304,7 @@ function Bar({
             ) : null}
             {name !== null || iconName !== null || badges || selected ? (
               <Animated.View
-                style={[styles.caption, raisedCaption ? styles.captionTop : { height }, sticky]}
+                style={[styles.caption, raisedCaption ? [styles.captionTop, height < 40 && styles.captionTight] : { height }, sticky]}
                 pointerEvents="none"
                 onLayout={centred ? onCaptionLayout : undefined}
               >
@@ -503,6 +503,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   captionTop: { top: 3, height: 16 },
+  /** On a low lane, clear of the diamonds under it. */
+  captionTight: { top: 0 },
   name: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 16, paddingHorizontal: 2, borderRadius: 4 },
   backed: { backgroundColor: 'rgba(0, 0, 0, 0.5)', paddingHorizontal: 4 },
   nameText: { color: '#FFFFFF', fontSize: 11, maxWidth: 220, includeFontPadding: false },

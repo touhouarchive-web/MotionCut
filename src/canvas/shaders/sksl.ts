@@ -20,60 +20,18 @@
  * Coordinates and hashes stay in `float`: `half` is 16 bits on phones.
  */
 
-const EDGE = `
-float2 edge(float2 p, float4 r) {
-  return r.z > r.x ? clamp(p, r.xy + 1.0, r.zw - 1.0) : p;
-}
-float cover(float2 p, float4 r) {
-  if (r.z <= r.x) { return 1.0; }
-  float2 d = clamp(min(p - r.xy, r.zw - p) + 0.5, 0.0, 1.0);
-  return d.x * d.y;
-}
-`;
-
-const COLOR = `
-const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
-float luma(float3 c) { return dot(c, LUMA); }
-float3 toLinear(float3 c) {
-  return mix(c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), c));
-}
-float3 toGamma(float3 c) {
-  return mix(c * 12.92, 1.055 * pow(max(c, 0.0), float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c));
-}
-`;
-
-const HASH = `
-float hash(float2 p) {
-  float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-`;
-
-const CHROMA = `
-float2 chroma(float3 c) {
-  return float2(dot(c, float3(-0.1146, -0.3854, 0.5)), dot(c, float3(0.5, -0.4542, -0.0458)));
-}
-`;
-
-type ShaderSource = {
-  /** Functions it shares with others, declared once per program. */
-  helpers: string[];
-  body: string;
-  /** How many float4 uniforms it takes. */
-  uniforms: number;
-  children: 1 | 2 | 3;
-  /** Samples per child, used to decide which effects may be merged into one draw. */
-  taps: number;
-};
-
-const program = (source: string, taps = 1, children: 1 | 2 | 3 = 1, ...helpers: string[]): ShaderSource => ({
-  helpers,
-  body: source.replace(/^uniform float4 u\d;.*$/gm, '').trim(),
-  uniforms: (source.match(/^uniform float4 u\d;/gm) ?? []).length,
-  children,
-  taps,
-});
+import { CHROMA, COLOR, EDGE, HASH, program } from './program';
+import type { ShaderSource } from './program';
+import { LIGHT_SHADERS } from './packs/light';
+import { COLOR_SHADERS } from './packs/color';
+import { FOCUS_SHADERS } from './packs/focus';
+import { DISTORT_SHADERS } from './packs/distort';
+import { RETRO_SHADERS } from './packs/retro';
+import { ART_SHADERS } from './packs/art';
+import { PARTICLES_SHADERS } from './packs/particles';
+import { MOTION_SHADERS } from './packs/motion';
+import { REVEAL_SHADERS } from './packs/reveal';
+import { TRANSITION_SHADERS } from './transitions';
 
 const RING = (outer: number, inner: number) => `
 uniform float4 u0; // radius
@@ -90,7 +48,7 @@ half4 main(float2 p) {
   return half4(half(a));
 }`;
 
-export const SHADERS = {
+const CORE = {
   /** Repeats an opaque picture's edge pixels outwards, for a blur that follows. */
   extend: program(`
 uniform float4 u0; // rect
@@ -286,32 +244,50 @@ half4 main(float2 p) {
 uniform float4 u0; // intensity, saturation, contrast, fade
 uniform float4 u1; // gain.rgb, vibrance
 uniform float4 u2; // gamma.rgb, soft light
-uniform float4 u3; // lift.rgb
+uniform float4 u3; // lift.rgb, highlight roll-off
 uniform float4 u4; // shadow tint.rgb, amount
 uniform float4 u5; // highlight tint.rgb, amount
+uniform float4 u6; // skin and oranges: turn, saturation, light; how much of them keeps its own colour
+uniform float4 u7; // greens: turn, saturation, light; density
+uniform float4 u8; // blues: turn, saturation, light; how much of the picture's own colour is gone
+uniform float4 u9; // grey weights.rgb, how far the tints reach into the mid-tones
 half4 main(float2 p) {
   half4 c = image.eval(p);
   if (c.a <= 0.0) { return half4(0.0); }
   float3 src = clamp(float3(c.rgb) / float(c.a), 0.0, 1.0);
-  float3 x = src;
-  float y = luma(x);
-  float chroma = max(x.r, max(x.g, x.b)) - min(x.r, min(x.g, x.b));
-  x = mix(float3(y), x, u0.y + u1.w * (1.0 - chroma));
+  // Families of colours, by their angle in the chroma plane. Greys have no angle, but nothing to turn either.
+  float2 cc = chroma(src);
+  float len = length(cc);
+  float2 dir = cc / max(len, 0.0001);
+  float3 band = float3(smoothstep(0.72, 0.96, dot(dir, float2(-0.6691, 0.7431))),
+                       smoothstep(0.55, 0.94, dot(dir, float2(-0.8660, -0.5000))),
+                       smoothstep(0.50, 0.94, dot(dir, float2(0.7431, -0.6691))));
+  float turn = dot(band, float3(u6.x, u7.x, u8.x));
+  float2 cs = float2(cos(turn), sin(turn));
+  float2 d = float2(cc.x * cs.x - cc.y * cs.y, cc.x * cs.y + cc.y * cs.x) * (1.0 + dot(band, float3(u6.y, u7.y, u8.y))) - cc;
+  float3 own = src + float3(1.5748 * d.y, -0.1873 * d.x - 0.4681 * d.y, 1.8556 * d.x);
+  own = clamp(own * (1.0 + smoothstep(0.0, 0.2, len) * dot(band, float3(u6.z, u7.z, u8.z))), 0.0, 1.0);
+  float3 x = own;
+  float vivid = max(x.r, max(x.g, x.b)) - min(x.r, min(x.g, x.b));
+  x = mix(float3(dot(x, u9.rgb)), x, u0.y + u1.w * (1.0 - vivid)) * (1.0 - u7.w * vivid);
   x = clamp(x, 0.0, 1.0);
   x = pow(x, u2.rgb) * u1.rgb + u3.rgb * (1.0 - x);
   x = (x - 0.46) * u0.z + 0.46;
+  float knee = 1.0 - 0.5 * u3.w;
+  x = mix(x, knee + (1.0 - knee) * (1.0 - exp(min((knee - x) / max(1.0 - knee, 0.001), 0.0))), step(knee, x));
   x = clamp(x, 0.0, 1.0);
   float l = luma(x);
   // Tints keep the brightness of what they colour.
   float3 st = u4.rgb * (l / max(luma(u4.rgb), 0.02));
   float3 ht = u5.rgb * (l / max(luma(u5.rgb), 0.02));
-  x = mix(x, st, u4.w * (1.0 - smoothstep(0.1, 0.65, l)));
-  x = mix(x, ht, u5.w * smoothstep(0.35, 0.95, l));
+  x = mix(x, st, u4.w * (1.0 - smoothstep(0.1, 0.65 + 0.35 * u9.w, l)));
+  x = mix(x, ht, u5.w * smoothstep(0.35 - 0.35 * u9.w, 0.95, l));
   x = mix(x, x * x * (3.0 - 2.0 * x), u2.w);
   x = mix(x, x * 0.76 + 0.15, u0.w);
-  x = clamp(mix(src, x, u0.x), 0.0, 1.0);
+  x = mix(x, own * ((luma(x) + 0.02) / (luma(own) + 0.02)), u6.w * band.x * smoothstep(0.03, 0.12, len));
+  x = clamp(mix(mix(src, float3(luma(src)), u8.w), x, u0.x), 0.0, 1.0);
   return half4(half3(x) * c.a, c.a);
-}`, 1, 1, COLOR),
+}`, 1, 1, COLOR, CHROMA),
 
   grain: program(`
 uniform float4 u0; // origin.xy, 1 / grain size, amount
@@ -424,7 +400,23 @@ half4 main(float2 p) {
 }`),
 } satisfies Record<string, ShaderSource>;
 
-export type ShaderKey = keyof typeof SHADERS;
+/** Shaders of the effect packs. Names must be unique over all of them. */
+const PACKS = {
+  ...LIGHT_SHADERS,
+  ...COLOR_SHADERS,
+  ...FOCUS_SHADERS,
+  ...DISTORT_SHADERS,
+  ...RETRO_SHADERS,
+  ...ART_SHADERS,
+  ...PARTICLES_SHADERS,
+  ...MOTION_SHADERS,
+  ...REVEAL_SHADERS,
+  ...TRANSITION_SHADERS,
+};
+
+export type ShaderKey = keyof typeof CORE | keyof typeof PACKS;
+
+export const SHADERS: Record<ShaderKey, ShaderSource> = { ...CORE, ...PACKS };
 
 /**
  * The SkSL of one step, or of several compiled into one. In a chain every step

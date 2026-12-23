@@ -76,9 +76,21 @@ type Values = Partial<Record<TransformKey, number>>;
 
 /** Finger travel is slowed down, so that a swipe is more precise than dragging on the canvas. */
 const SLOW = 0.5;
-/** dp of travel that double the size. */
+/** dp of travel that double the size, above 100%. */
 const DOUBLING = 130;
-const MIN_SCALE = 0.01;
+
+/**
+ * Size after `travel` dp. Above 100% the same travel multiplies by the same factor; below, it adds the
+ * same amount, so that a swipe reaches 0% for a layer that grows from nothing, and gets it back from there.
+ */
+function resize(value: number, travel: number): number {
+  'worklet';
+  const rate = Math.LN2 / DOUBLING;
+  const size = Math.abs(value);
+  const place = (size > 1 ? Math.log(size) : size - 1) + travel * rate;
+  const next = place > 0 ? Math.exp(place) : Math.max(0, 1 + place);
+  return value < 0 ? -next : next;
+}
 
 /** At 90 degrees a slanted layer is infinitely wide. */
 function limitSkew(value: number): number {
@@ -110,16 +122,11 @@ export function swipe(mode: PadMode, group: PadGroup, base: TransformValues, dx:
     return { rotationX: base.rotationX - dy * 0.5, rotationY: base.rotationY + dx * 0.5 };
   }
   if (mode === 'scale') {
-    if (linked) {
-      const factor = Math.pow(2, (dx - dy) / DOUBLING);
-      return { scaleX: base.scaleX * factor, scaleY: base.scaleY * factor };
-    }
-    const grow = (value: number, by: number) => {
-      'worklet';
-      const size = Math.max(MIN_SCALE, Math.abs(value)) * Math.pow(2, by / DOUBLING);
-      return value < 0 ? -size : size;
-    };
-    return { scaleX: grow(base.scaleX, dx), scaleY: grow(base.scaleY, -dy) };
+    if (!linked) return { scaleX: resize(base.scaleX, dx), scaleY: resize(base.scaleY, -dy) };
+    const largest = Math.abs(base.scaleX) > Math.abs(base.scaleY) ? base.scaleX : base.scaleY;
+    const next = resize(largest, dx - dy);
+    if (largest === 0) return { scaleX: next, scaleY: next };
+    return { scaleX: (base.scaleX / largest) * next, scaleY: (base.scaleY / largest) * next };
   }
   if (mode === 'skew') {
     return { skewX: limitSkew(base.skewX + dx * 0.3), skewY: limitSkew(base.skewY + dy * 0.3) };

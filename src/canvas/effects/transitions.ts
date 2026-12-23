@@ -6,10 +6,37 @@
  *   incoming ADDED at a. The sum is always full strength. Fading the two over
  *   the background instead would let it shine through halfway (75% coverage).
  * - 'inOnTop' / 'outOnTop': one covers the other, only the top one may fade.
+ *
+ * Transitions that need both pictures at once are in transitionShaders.ts.
  */
 import type { TransitionType } from '@/engine/types';
 import { aboutPoint, translate3 } from './space';
 import type { Box, Mat3 } from './space';
+
+/** Transitions for which a shader needs both pictures at once: transitionShaders.ts. */
+const MIXED: Partial<Record<TransitionType, true>> = {
+  lumaFade: true, ink: true,
+  whipLeft: true, whipRight: true, whipUp: true, whipDown: true, pushBounce: true, stackSlide: true, splitDoors: true,
+  slices: true, jellySlide: true, frameRoll: true,
+  pullIn: true, pullOut: true, zoomThrough: true, punchZoom: true,
+  whirlRight: true, whirlLeft: true, cubeTurn: true, cardFlip: true, fold: true,
+  smear: true, radialBlur: true, lensBlur: true,
+  flash: true, lightLeak: true, filmBurn: true, burnAway: true, lightSweep: true,
+  glitchCut: true, rgbSplit: true, pixelate: true, shakeCut: true, tvStatic: true,
+  iris: true, diamond: true, heart: true, star: true, clock: true, blinds: true, stripes: true, checker: true, honeycomb: true,
+  ripple: true, twirl: true, liquid: true, drip: true, pageTurn: true, stretch: true, glassBars: true, shatter: true,
+};
+/** Moves of the whole frame. Clips that fill only a part of it do them within that part, and that takes a shader too. */
+const FRAMED: Partial<Record<TransitionType, true>> = {
+  slideLeft: true, slideRight: true, slideUp: true, slideDown: true, wipeLeft: true, wipeRight: true, wipeUp: true, wipeDown: true,
+  zoomIn: true, zoomOut: true, spin: true,
+};
+
+/** Can this transition only be drawn with both pictures at once? `full`: the clips fill the frame. */
+export function needsBoth(type: TransitionType, full: boolean): boolean {
+  'worklet';
+  return MIXED[type] === true || (!full && FRAMED[type] === true);
+}
 
 export type PairMode = 'cross' | 'inOnTop' | 'outOnTop';
 
@@ -106,6 +133,14 @@ export function transitionSide(
       side.clip = rightPart ? [x, 0, width, height] : [0, 0, x, height];
       break;
     }
+    case 'wipeUp':
+    case 'wipeDown': {
+      const e = inOut(p);
+      const y = type === 'wipeUp' ? height * (1 - e) : height * e;
+      const lowerPart = out === (type === 'wipeDown');
+      side.clip = lowerPart ? [0, y, width, height] : [0, 0, width, y];
+      break;
+    }
     case 'zoomIn':
       if (out) {
         side.alpha = 1 - smooth(0.4, 0.9, p);
@@ -130,6 +165,9 @@ export function transitionSide(
       side.move = aboutPoint(width / 2, height / 2, coverScale(angle, width, height), angle);
       break;
     }
+    default:
+      // A clip without its partner: there is nothing to mix it with, so it stays until the cut, or comes in there.
+      if (MIXED[type]) side.alpha = out === p < 0.5 ? 1 : 0;
   }
   return side;
 }

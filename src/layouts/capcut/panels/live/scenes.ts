@@ -1,6 +1,6 @@
 import { compileScene } from '@/engine/compileScene';
-import { createImageLayer, createProject, createTextLayer } from '@/engine/factories';
-import type { ID, Layer, MediaAsset, Scene } from '@/engine/types';
+import { cloneJson, createImageLayer, createProject, createTextLayer } from '@/engine/factories';
+import type { Effect, ID, Layer, LayerOf, MediaAsset, Scene } from '@/engine/types';
 
 /**
  * One-layer projects behind the preview tiles. They go through the same
@@ -67,5 +67,20 @@ export function textScene(change: (layer: Extract<Layer, { type: 'text' }>) => v
   const layer = createTextLayer({ content: 'Abc' }, SCENE_SECONDS, SIDE);
   layer.text.fontSize.value = SIDE * 0.36;
   change(layer);
+  return sceneOf(layer, null);
+}
+
+/** The first word of a title in its own style, as large as fits, wearing `effects`. */
+export function titleScene(style: LayerOf<'text'>['text'], effects: Effect[]): Scene {
+  const word = Array.from(style.content.trim().split(/\s+/)[0] ?? '').slice(0, 7).join('') || 'Abc';
+  const layer = createTextLayer({ ...cloneJson(style), content: word, boxWidth: null, background: { ...style.background, enabled: false } }, SCENE_SECONDS, SIDE);
+  const { text } = layer;
+  for (const a of [text.fontSize, text.letterSpacing, text.strokeWidth, text.color, text.strokeColor]) a.keyframes = [];
+  const size = Math.min(SIDE * 0.4, (SIDE * 0.8) / (0.62 * Math.max(2, Array.from(word).length)));
+  const factor = size / Math.max(1, text.fontSize.value);
+  text.fontSize.value = size;
+  text.letterSpacing.value *= factor;
+  text.strokeWidth.value *= factor;
+  layer.effects = effects;
   return sceneOf(layer, null);
 }

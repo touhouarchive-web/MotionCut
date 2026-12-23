@@ -7,6 +7,7 @@ import {
 } from '@/ui/timeline';
 
 import { LAYER_TYPE_ICON } from '../Dock/dockConfig';
+import { useCapCutUi } from '../state/capcutUi';
 import { clipColor, clipLabel } from './clipLook';
 
 export type ClipProps = {
@@ -20,6 +21,9 @@ export type ClipProps = {
 /** One clip on any lane. Every layer type has a look here, including those usually made in the other skin. */
 export const Clip = memo(function Clip({ layer, height, radius, onPress, onDrop }: ClipProps) {
   const selected = useEditorStore((s) => s.selectedLayerIds.includes(layer.id));
+  // While clips are being picked, a tap near a handle would be taken for the clip under it.
+  const single = useEditorStore((s) => s.selectedLayerIds.length < 2);
+  const picking = useCapCutUi((s) => s.multi);
   const pictures = layer.type === 'video' || layer.type === 'image';
   const timed = layer.type === 'video' || layer.type === 'audio';
   const icon = !layer.visible
@@ -36,6 +40,7 @@ export const Clip = memo(function Clip({ layer, height, radius, onPress, onDrop 
       radius={radius}
       color={clipColor(layer)}
       selected={selected}
+      trimmable={single && !picking}
       onPress={onPress}
       onDrop={onDrop}
       // Pictures speak for themselves; only a hidden or locked one carries a mark.

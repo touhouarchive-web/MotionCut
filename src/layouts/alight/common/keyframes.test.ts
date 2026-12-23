@@ -4,7 +4,7 @@ import { activeComp } from '@/engine/selectors';
 import type { ID } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 
-import { goToSegment, visibleSegments, visibleTimes } from './keyframes';
+import { goToSegment, keyedAt, pathsToKey, visibleSegments, visibleTimes } from './keyframes';
 
 const store = () => useProjectStore.getState();
 const X = 'transform.x';
@@ -58,5 +58,23 @@ describe('keyframes inside a trimmed clip', () => {
     expect(goToSegment(layer(), ['transform.y', X], 5.5, seek)).toBe(true);
     expect(at).toEqual([4]);
     expect(goToSegment(layer(), ['transform.y'], 2, seek)).toBe(false);
+  });
+});
+
+describe('the diamond of the left rail', () => {
+  it('takes away what the bar shows, and adds to what is animated', () => {
+    store().newProject({ fps: 30 });
+    const id = store().addShapeLayer('rectangle', null, { start: 0, duration: 6 });
+    const layer = () => activeComp(store())!.layers[id]!;
+    const effect = store().addEffect(id, 'glow');
+    const radius = `effects.${effect}.radius`;
+    const all = [radius, `effects.${effect}.intensity`];
+    expect(pathsToKey(layer(), all)).toEqual(all);
+    store().toggleKeyframe(id, [radius], 1);
+    expect(keyedAt(layer(), all, 1, 30)).toEqual([radius]);
+    expect(keyedAt(layer(), all, 2, 30)).toEqual([]);
+    expect(pathsToKey(layer(), all)).toEqual([radius]);
+    store().toggleKeyframe(id, [X], 1);
+    expect(pathsToKey(layer(), [X, 'transform.y'])).toEqual([X, 'transform.y']);
   });
 });

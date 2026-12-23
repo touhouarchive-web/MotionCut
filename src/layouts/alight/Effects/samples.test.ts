@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { EFFECT_LIST } from '@/engine/effectRegistry';
+import { FILTER_ITEMS, LOOK_ITEMS } from '../../effects/catalog';
 import type { Shot } from '../Pictures/scene';
 
 import { BUILT_IN_PRESETS } from '../presets/stylePresets';
-import { categoryShot, EFFECT_CHOICES, effectShot, presetShot } from './samples';
+import { categoryShot, effectShot, itemShot, presetShot } from './samples';
 
 const effectsIn = (shot: Shot) => JSON.stringify(shot.scene);
 
@@ -15,10 +16,15 @@ describe('effect pictures', () => {
     expect(effectShot(type)).toBe(shot);
   });
 
-  it('has a picture for every category and a tile for every effect', () => {
+  it('has a picture for every category', () => {
     for (const category of new Set(EFFECT_LIST.map((e) => e.category))) expect(categoryShot(category).width).toBe(540);
-    expect(new Set(EFFECT_CHOICES.map((c) => c.type))).toEqual(new Set(EFFECT_LIST.map((e) => e.type)));
-    expect(new Set(EFFECT_CHOICES.map((c) => c.id)).size).toBe(EFFECT_CHOICES.length);
+  });
+
+  it('shows a filter or a look with all that belongs to it', () => {
+    for (const item of [...FILTER_ITEMS, ...LOOK_ITEMS]) {
+      const picture = effectsIn(itemShot(item));
+      for (const step of item.steps) expect(picture, item.id).toContain(`"type":"${step.type}"`);
+    }
   });
 
   it('shows presets that change the picture, and none that only move it', () => {

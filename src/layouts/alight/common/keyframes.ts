@@ -1,4 +1,4 @@
-import { type AnyKeyframe, getAnimatable, layerKeyframeTimes } from '@/engine/propertyPath';
+import { type AnyKeyframe, getAnimatable, hasKeyframeAt, layerKeyframeTimes } from '@/engine/propertyPath';
 import type { Layer, PropertyPath } from '@/engine/types';
 
 /**
@@ -37,6 +37,20 @@ export function visibleTimes(layer: Layer, path: PropertyPath): number[] {
   return ((getAnimatable(layer, path)?.keyframes ?? []) as AnyKeyframe[])
     .map((k) => k.time)
     .filter((time) => shown.some((t) => Math.abs(t - time) < 0.005));
+}
+
+/** Those of the properties that have a keyframe at composition time `time`: what "Remove" takes away. */
+export function keyedAt(layer: Layer, paths: PropertyPath[], time: number, fps: number): PropertyPath[] {
+  return paths.filter((path) => hasKeyframeAt(layer, [path], time, fps));
+}
+
+/**
+ * What "Add" gives a keyframe. A section with a diamond at every value keeps to what is animated
+ * already; Move & Transform has only this one, so there it takes in the whole control.
+ */
+export function pathsToKey(layer: Layer, paths: PropertyPath[]): PropertyPath[] {
+  const animated = paths.filter((path) => (getAnimatable(layer, path)?.keyframes.length ?? 0) > 0);
+  return animated.length === 0 || animated.some((path) => path.startsWith('transform.')) ? paths : animated;
 }
 
 /** Moves the playhead into the nearest stretch between two keyframes of these properties. False: there is none. */

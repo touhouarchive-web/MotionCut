@@ -10,6 +10,7 @@ import {
   FRAME_RATES,
   type FrameRateValue,
   formatBytes,
+  nearest,
   QUALITIES,
   type QualityValue,
   type ResolutionValue,
@@ -28,24 +29,15 @@ export function ExportSheet({ visible, onClose, onStart }: Props) {
   );
 }
 
-const nearest = (options: readonly { value: string }[], wanted: number): string =>
-  options.reduce((best, o) =>
-    Math.abs(Number(o.value) - wanted) < Math.abs(Number(best.value) - wanted) ? o : best,
-  ).value;
-
 function Settings({ onStart }: { onStart: (settings: ExportSettings) => void }) {
   const theme = useTheme();
   const project = useProjectStore((s) => s.project);
   const root = project?.comps[project.rootCompId];
   // Without an earlier choice, 1080p at most: 1440p and 4K shouldn't surprise a mid-range phone.
-  const [resolution, setResolution] = useState(
-    () =>
-      nearest(
-        RESOLUTIONS,
-        lastExportSettings()?.resolution ?? Math.min(1080, root ? Math.min(root.width, root.height) : 1080),
-      ) as ResolutionValue,
+  const [resolution, setResolution] = useState<ResolutionValue>(() =>
+    nearest(RESOLUTIONS, lastExportSettings()?.resolution ?? Math.min(1080, root ? Math.min(root.width, root.height) : 1080)),
   );
-  const [fps, setFps] = useState(() => nearest(FRAME_RATES, project?.fps ?? 30) as FrameRateValue);
+  const [fps, setFps] = useState<FrameRateValue>(() => nearest(FRAME_RATES, project?.fps ?? 30));
   const [quality, setQuality] = useState<QualityValue>(() => lastExportSettings()?.quality ?? 'medium');
 
   const settings = useMemo<ExportSettings>(
@@ -67,9 +59,14 @@ function Settings({ onStart }: { onStart: (settings: ExportSettings) => void }) 
         <Segmented options={RESOLUTIONS} value={resolution} onChange={setResolution} accessibilityLabel="Resolution" />
       </View>
       <View style={styles.group}>
-        <Txt size="sm" dim>
-          Frame rate (fps)
-        </Txt>
+        <View style={styles.heading}>
+          <Txt size="sm" dim>
+            Frame rate (fps)
+          </Txt>
+          <Txt size="sm" dim tabular testID="export-project-fps">
+            {`Project: ${Math.round((project?.fps ?? 30) * 100) / 100}`}
+          </Txt>
+        </View>
         <Segmented options={FRAME_RATES} value={fps} onChange={setFps} accessibilityLabel="Frame rate" />
       </View>
       <View style={styles.group}>
@@ -131,6 +128,7 @@ function freeSpace(): number | null {
 const styles = StyleSheet.create({
   body: { gap: tokens.space.lg, paddingBottom: tokens.space.md },
   group: { gap: tokens.space.sm },
+  heading: { flexDirection: 'row', justifyContent: 'space-between' },
   summary: { flexDirection: 'row', borderRadius: 10, paddingVertical: 10, paddingHorizontal: tokens.space.md },
   fact: { flex: 1, gap: 2 },
 });

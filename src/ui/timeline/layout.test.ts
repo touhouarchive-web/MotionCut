@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  cutButton,
   autoScrollSpeed,
   barLevel,
   clampPps,
@@ -248,6 +249,17 @@ describe('magnetic track', () => {
 });
 
 describe('touch areas', () => {
+  it('leaves room to tap a clip between two transition buttons', () => {
+    for (let width = 1; width < 400; width += 1) {
+      const button = cutButton(width);
+      if (!button) continue;
+      expect(width - button.hit).toBeGreaterThanOrEqual(16);
+      expect(button.face).toBeLessThan(width / 3);
+    }
+    expect([cutButton(20), cutButton(50)?.face, cutButton(144)?.face]).toEqual([null, 10, 22]);
+  });
+
+
   it('leaves the middle of a short clip free, and gives handles at least 40 dp', () => {
     for (const width of [3, 20, 30, 52, 400]) {
       const inset = handleInset(width);

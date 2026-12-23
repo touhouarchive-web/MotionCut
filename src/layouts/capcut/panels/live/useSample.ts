@@ -1,15 +1,15 @@
 import { FilterMode, MipmapMode, Skia, type SkImage, TileMode, useImage } from '@shopify/react-native-skia';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
-import { drawScene } from '@/canvas/drawScene';
-import { type FontMap, useFontMap } from '@/canvas/fonts';
 import { compileScene } from '@/engine/compileScene';
 import { clampedSourceTime } from '@/engine/timeMap';
-import type { Composition, Layer } from '@/engine/types';
+import type { Composition, ID, Layer } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { usePlayback } from '@/media/PlaybackProvider';
 import { useThumbnails } from '@/media/thumbnails';
 
+import { fingerprint } from '../../../effects/pictures/fingerprint';
+import { afterPainting, type PictureRequest, usePicture } from '../../../effects/pictures/pictures';
 import { getComp } from '../../state/hooks';
 import { clipForEdit } from '../../Timeline/lanes';
 
@@ -48,22 +48,21 @@ function drawnLandscape(): SkImage | null {
   return landscape;
 }
 
-/** The frame of a project that is made of shapes and text only. */
-function drawnFrame(comp: Composition, time: number, fonts: FontMap): SkImage | null {
+/** The frame of a project that is made of shapes and text only, made like the tiles: off this thread, and once for the same look. */
+function frameRequest(comp: Composition, time: number): PictureRequest | null {
   const { project } = useProjectStore.getState();
   if (!project || Object.keys(comp.layers).length === 0) return null;
-  const scale = 300 / Math.min(comp.width, comp.height);
-  const width = Math.round(comp.width * scale);
-  const height = Math.round(comp.height * scale);
-  const surface = Skia.Surface.Make(width, height);
-  if (!surface) return null;
-  drawScene({
-    canvas: surface.getCanvas(), scene: compileScene(project), compId: comp.id, time, width, height, frames: {}, images: {}, fonts,
-    overrides: null,
-  });
-  surface.flush();
-  return surface.makeImageSnapshot();
+  const scale = FRAME_SIDE / Math.min(comp.width, comp.height);
+  const scene = compileScene(project);
+  return {
+    key: `frame-${comp.width}x${comp.height}@${time}-${fingerprint([scene])}`,
+    keep: false,
+    build: () => ({
+      scene, compId: comp.id, time, width: Math.round(comp.width * scale), height: Math.round(comp.height * scale), background: '#000000', images: {},
+    }),
+  };
 }
+const FRAME_SIDE = 300;
 
 const COPY_SIDE = 640;
 
@@ -85,28 +84,51 @@ function ownCopy(image: SkImage): SkImage | null {
  * like. Chosen when the panel opens; it doesn't change while someone compares.
  */
 export function useSample(layer: Layer | null): SkImage | null {
+  return useNamedSample(layer).image;
+}
+
+type Source = { videoId: ID; times: number[]; still: SkImage | null; uri: string | null; frame: PictureRequest | null; asset: ID };
+
+/** A frame that takes longer than this to load is not waited for. */
+const PATIENCE_MS = 1500;
+
+/**
+ * The same with a key that tells samples apart: the same moment of the same clip
+ * has the same one. `ready`: no better picture is on its way.
+ */
+export function useNamedSample(layer: Layer | null): { image: SkImage | null; key: string; ready: boolean } {
   const { getTime, images } = usePlayback();
-  const fonts = useFontMap();
-  const { videoId, times, still, uri, frame } = useMemo(() => {
+  const { videoId, times, still, uri, frame, asset } = useMemo<Source>(() => {
     const now = getTime();
     const comp = getComp();
     const found = isPicture(layer) ? layer : comp ? clipForEdit(comp, now) : null;
     if (found?.type === 'video') {
-      return { videoId: found.assetId, times: [clampedSourceTime(found, now - found.start)], still: null, uri: null, frame: null };
+      return { videoId: found.assetId, times: [clampedSourceTime(found, now - found.start)], still: null, uri: null, frame: null, asset: '' };
     }
     if (found?.type === 'image') {
       const shown = images.value[found.assetId];
       const decoded = shown ? ownCopy(shown) : null;
       const file = useProjectStore.getState().project?.assets[found.assetId]?.uri ?? null;
-      return { videoId: '', times: [], still: decoded, uri: decoded ? null : file, frame: null };
+      return { videoId: '', times: [], still: decoded, uri: decoded ? null : file, frame: null, asset: found.assetId };
     }
-    return { videoId: '', times: [], still: null, uri: null, frame: comp ? { comp, time: now } : null };
+    return { videoId: '', times: [], still: null, uri: null, frame: comp ? frameRequest(comp, now) : null, asset: '' };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [thumb] = useThumbnails(videoId, times, 160);
-  const loaded = useImage(thumb ?? uri);
-  const drawn = useMemo(() => {
-    if (still) return null;
-    return (frame && fonts ? drawnFrame(frame.comp, frame.time, fonts) : null) ?? drawnLandscape();
-  }, [still, frame, fonts]);
-  return still ?? loaded ?? drawn;
+  // Before all tiles: they need it.
+  const painted = usePicture(frame, FIRST);
+  const file = thumb ?? uri ?? painted;
+  const loaded = useImage(file);
+  // The tiles keep what they need of it, but one of them may be drawn at this moment.
+  useEffect(() => () => afterPainting(() => still?.dispose()), [still]);
+  const [patient, setPatient] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setPatient(false), PATIENCE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const waiting = !still && !loaded && (videoId !== '' || uri !== null || frame !== null) && patient;
+  const drawn = useMemo(() => (still || loaded || waiting ? null : drawnLandscape()), [still, loaded, waiting]);
+  const image = still ?? loaded ?? drawn;
+  return { image, key: still ? `still-${asset}` : loaded ? (file ?? '') : 'landscape', ready: image !== null };
 }
+
+const FIRST = () => -1;

@@ -3,7 +3,6 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 
-import { LAYER_COLORS } from '@/engine/factories';
 import type { Layer, Track } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { usePlayback } from '@/media/PlaybackProvider';
@@ -13,7 +12,7 @@ import { useTimeline } from '@/ui/timeline';
 import { isInitialRun } from '@/ui/timeline/refs';
 
 import { toggleVisible } from '../common/actions';
-import { layerIcon, layerTitle } from '../common/layerInfo';
+import { isTagged, layerIcon, layerTitle } from '../common/layerInfo';
 import { useAsset } from '../common/project';
 import { ROW_HEIGHT } from '../screen';
 import { useAlightUi } from '../state/alightUi';
@@ -54,14 +53,13 @@ export const RowPill = memo(function RowPill({ layer, track, top, selected, cuts
   const gesture = usePillGesture(layer.id, locked);
   const isDragging = useIsDragging();
   const title = layerTitle(layer);
-  const tagged = layer.colorTag.toUpperCase() !== LAYER_COLORS[layer.type].toUpperCase();
   const matte = !visible && cutsOut !== null;
   const notes = [locked && 'locked', parentName && `follows ${parentName}`].filter(Boolean).join(', ');
   return (
     <Animated.View style={[styles.row, place]} pointerEvents="box-none">
       <GestureDetector gesture={gesture}>
         <Animated.View style={[styles.pill, { borderColor: selected ? theme.textFaint : EDGE }, aside]} collapsable={false}>
-          {tagged ? <View style={[styles.tag, { backgroundColor: layer.colorTag }]} /> : null}
+          {isTagged(layer) ? <View style={[styles.tag, { backgroundColor: layer.colorTag }]} /> : null}
           <Pressable
             style={styles.eye}
             hitSlop={HIT}

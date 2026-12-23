@@ -17,10 +17,11 @@ function useEditCurve(layerId: ID, paths: PropertyPath[], title: string) {
   };
 }
 
+/** One animatable number. The panel beside the left rail is narrow, so the slider gets the width under its name. */
 export function Prop(props: PropertySliderProps) {
   const { layerId, path, linkedPaths, label } = props;
   const editCurve = useEditCurve(layerId, linkedPaths ? [path, ...linkedPaths] : [path], label);
-  return <PropertySlider {...props} onEditCurve={editCurve} />;
+  return <PropertySlider stacked {...props} onEditCurve={editCurve} />;
 }
 
 export function ColorProp(props: ColorPropertyProps) {

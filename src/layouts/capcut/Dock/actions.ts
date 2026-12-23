@@ -5,6 +5,7 @@ import { useEditorStore } from '@/engine/useEditorStore';
 import { useHistoryStore } from '@/engine/historyStore';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { grabFrame, pickAudio, pickMedia } from '@/media/assets';
+import { pasteClipboard } from '@/media/paste';
 import type { Playback } from '@/media/types';
 import { haptics, toast } from '@/ui';
 
@@ -64,9 +65,21 @@ export const ACTIONS: Record<ActionId, (playback: Playback) => void | Promise<vo
   drawPen: (playback) => startDrawing('pen', playback),
   addCamera: () => addHelper('camera'),
   addNull: () => addHelper('null'),
-  paste(playback) {
-    const ids = store().pasteLayers(editor().clipboard, playback.getTime());
-    if (ids.length === 0) toast('That was copied from another project and can’t be pasted here');
+  async paste(playback) {
+    const at = playback.getTime();
+    await runExclusive(
+      'Copying media…',
+      async () => {
+        const pasted = await pasteClipboard(at);
+        if (!pasted || pasted.left === 0) return;
+        toast(
+          pasted.ids.length === 0
+            ? 'The copied media is no longer on this phone'
+            : `${pasted.left} left out: their media is no longer on this phone`,
+        );
+      },
+      fail,
+    );
   },
 
   // One clip

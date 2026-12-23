@@ -119,7 +119,10 @@ describe('settings', () => {
   it('remembers what was saved', async () => {
     await store.saveSettings({ layoutMode: 'alight_motion' });
     await store.saveSettings({ exportSettings: { resolution: 720, fps: 30, quality: 'low' } });
-    expect(await store.loadSettings()).toEqual({ layoutMode: 'alight_motion', exportSettings: { resolution: 720, fps: 30, quality: 'low' }, stylePresets: [] });
+    await store.saveSettings({ favouriteEffects: ['glow'] });
+    expect(await store.loadSettings()).toEqual({
+      layoutMode: 'alight_motion', exportSettings: { resolution: 720, fps: 30, quality: 'low' }, stylePresets: [], favouriteEffects: ['glow'], recentEffects: [],
+    });
     expect(JSON.parse(await new File(Paths.document, 'settings.json').text())).toEqual(await store.loadSettings());
   });
 });

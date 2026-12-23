@@ -11,7 +11,11 @@ node dev/render/run.mjs effects --native      also on native Skia (CPU), compare
 node dev/render/run.mjs effects --native --gl also on native Skia's GPU backend (Mesa, OpenGL ES)
 node dev/render/run.mjs masks --worklets      drawScene rebuilt from its worklet strings and closures
 node dev/render/run.mjs masks --scales        small and large renders must match (preview = export)
+node dev/render/run.mjs looks-film            the filter looks of one group on skin, sky, food...; grid-looks: all as tiles
 ```
+
+Transitions and clip animations have sheets of their own (`transitions-<group>`, `transitions-odd`,
+`animations-in` ...), listed at the top of `transitions.mjs`.
 
 Run it after any change to `src/canvas`, look at the PNGs, and do at least one `--native --gl` run:
 the phone uses that path, CanvasKit does not. Software rendering is slow: a minute or two per big

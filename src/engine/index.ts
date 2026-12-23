@@ -12,6 +12,7 @@ export * from './interpolation';
 export * from './timeMap';
 export * from './matrix';
 export * from './animationPresets';
+export * from './transitionList';
 export * from './compileScene';
 export { evaluateScene, evaluateLayer, layerMatrix, positionMatrix, hitTest, transformAt, mediaSize, pathSize } from './evaluate';
 export { validateProject } from './validateProject';

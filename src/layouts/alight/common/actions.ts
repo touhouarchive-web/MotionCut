@@ -9,6 +9,7 @@ import { useEditorStore } from '@/engine/useEditorStore';
 import { useHistoryStore } from '@/engine/historyStore';
 import type { StylePart } from '@/engine/storeTypes';
 import { useProjectStore } from '@/engine/useProjectStore';
+import { pasteClipboard } from '@/media/paste';
 import { confirm, haptics, promptText, toast } from '@/ui';
 import { trimLimits } from '@/ui/timeline/trim';
 
@@ -160,16 +161,31 @@ export function cut(ids: ID[]): void {
   toast(`Cut ${count(free.length)}`);
 }
 
-export function paste(time: number): void {
-  const { clipboard } = editor();
-  if (clipboard.length === 0) {
+/** A second tap while media is still being copied must not paste twice. */
+let pasting = false;
+
+export async function paste(time: number): Promise<void> {
+  if (pasting) return;
+  if (editor().clipboard.length === 0) {
     toast('Nothing to paste yet');
     return;
   }
-  const ids = store().pasteLayers(clipboard, time);
-  if (ids.length === 0) toast('The copied media belongs to another project', { kind: 'error' });
-  else if (ids.length < clipboard.length) toast(`Pasted ${count(ids.length)}. The media of the others isn’t in this project.`);
-  else toast(`Pasted ${count(ids.length)} at the playhead`);
+  pasting = true;
+  // Only media from another project takes a while.
+  const slow = setTimeout(() => toast('Copying media…'), 400);
+  try {
+    const pasted = await pasteClipboard(time);
+    if (!pasted) return;
+    const { ids, left } = pasted;
+    if (ids.length === 0) toast('The copied media is no longer on this phone', { kind: 'error' });
+    else if (left > 0) toast(`Pasted ${count(ids.length)}. The media of the others is no longer on this phone.`);
+    else toast(`Pasted ${count(ids.length)} at the playhead`);
+  } catch (error) {
+    toast(error instanceof Error && error.message ? error.message : 'Something went wrong', { kind: 'error' });
+  } finally {
+    clearTimeout(slow);
+    pasting = false;
+  }
 }
 
 export function remove(ids: ID[]): void {

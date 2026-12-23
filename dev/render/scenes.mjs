@@ -1,7 +1,10 @@
 // The test sheets. Each case builds a small project; `check` may probe pixels.
 import { Lab, F, effect, mask, set } from './lab.mjs';
 import { measureText, resolvedTextStyle } from '@/canvas/text';
+import { lookSheets } from './looks.mjs';
+import { packSheets } from './packs.mjs';
 import { greenScreen, photo, sticker } from './pictures.mjs';
+import { transitionSheets } from './transitions.mjs';
 
 const W = 1080;
 const H = 810;
@@ -56,6 +59,9 @@ const ADJUST = [
 ];
 
 export const sheets = {
+  ...packSheets,
+  ...transitionSheets,
+  ...lookSheets,
   /** What a real edit looks like, at the size a phone previews it. */
   demo: {
     width: 540, height: 960, columns: 3,

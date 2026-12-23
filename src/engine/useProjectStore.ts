@@ -85,6 +85,11 @@ let live: { key: string; before: Project; after: Project } | null = null;
 /** The project each copied layer was taken from. See `pasteLayers` in timelineOps. */
 const copiedFrom = new WeakMap<Layer, Project>();
 
+/** The project that layers on the clipboard come from, as it was then. Known until the app is closed. */
+export function copySource(layer: Layer | undefined): Project | null {
+  return (layer && copiedFrom.get(layer)) ?? null;
+}
+
 export const useProjectStore = create<ProjectStore>()(
   committed(
     temporal(
@@ -249,9 +254,9 @@ export const useProjectStore = create<ProjectStore>()(
           removeLayers: (ids, opts) =>
             edit(undefined, (p, compId) => ops.removeLayers(p, compId, ids, opts?.ripple)),
           duplicateLayers: (ids) => creatingMany((p, compId) => ops.duplicateLayers(p, compId, ids)),
-          pasteLayers: (layers, at) => {
+          pasteLayers: (layers, at, assetIds) => {
             const source = layers[0] && copiedFrom.get(layers[0]);
-            return creatingMany((p, compId) => ops.pasteLayers(p, compId, layers, at, source));
+            return creatingMany((p, compId) => ops.pasteLayers(p, compId, layers, at, source, assetIds));
           },
           updateLayer: (id, patch) => edit(undefined, (p, compId) => ops.updateLayer(p, compId, id, patch)),
           updateTextStyle: (id, patch) => edit(undefined, (p, compId) => ops.updateTextStyle(p, compId, id, patch)),
@@ -326,6 +331,8 @@ export const useProjectStore = create<ProjectStore>()(
           removeEffect: (id, effectId) => edit(undefined, (p, compId) => ops.removeEffect(p, compId, id, effectId)),
           moveEffect: (id, effectId, toIndex) =>
             edit(undefined, (p, compId) => ops.moveEffect(p, compId, id, effectId, toIndex)),
+          applyEffects: (id, steps, replace) =>
+            edit<ID[]>([], (p, compId) => ops.applyEffects(p, compId, id, steps, replace)),
 
           pasteStyle: (ids, from, parts) => {
             const look = validateStyleSource(from);
@@ -385,6 +392,21 @@ export function finishGesture(): void {
     pastStates: [...h.pastStates, { project: before }].slice(-HISTORY_LIMIT),
     futureStates: [],
   }));
+}
+
+/**
+ * Trying things out makes a step each, so that Undo works meanwhile; what is
+ * kept in the end is one step. Without `before` among the steps (Undo has gone
+ * back to it or further) there is nothing to join.
+ */
+export function joinSteps(before: Project): void {
+  if (gesture.depth > 0) finishGesture();
+  useProjectStore.temporal.setState((h) => {
+    const at = h.pastStates.findIndex((s) => s.project === before);
+    if (at < 0) return h;
+    const unchanged = sameProject(before, useProjectStore.getState().project);
+    return { ...h, pastStates: h.pastStates.slice(0, unchanged ? at : at + 1) };
+  });
 }
 
 export function isGestureActive(): boolean {

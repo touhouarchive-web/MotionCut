@@ -61,6 +61,17 @@ describe('keyframes that belong together', () => {
     ok(p);
   });
 
+  it('does the same for the place and the size of a mask', () => {
+    const p = project();
+    const id = shape(p, 0, 4);
+    const mask = ops.addMask(p, root(p), id, 'rectangle');
+    const path = (key: string) => maskPath(mask, key);
+    ops.toggleKeyframe(p, root(p), id, ['x', 'y', 'width', 'feather'].map(path), 0);
+    set(p, id, { [path('x')]: 40 }, 1);
+    const times = (key: string) => getAnimatable(get(p, id), path(key))!.keyframes.map((k) => k.time);
+    expect([times('x'), times('y'), times('width'), times('feather')]).toEqual([[0, 1], [0, 1], [0], [0]]);
+  });
+
   it('moves the whole path along with a pivot that has no keyframes', () => {
     const p = project();
     const id = shape(p, 0, 4);
@@ -88,15 +99,6 @@ describe('adding layers', () => {
     expect(spans(primaryOf(p))).toEqual([[0, 4], [4, 6], [6, 9]]);
     expect(get(p, oa).trackId).not.toBe(get(p, ob).trackId);
     ok(p);
-  });
-
-  it('starts the first layer of an empty composition at 0, wherever the playhead was left', () => {
-    const p = project();
-    const first = shape(p, F, 2);
-    expect(get(p, first).start).toBe(0);
-    expect(get(p, shape(p, F, 2)).start).toBeCloseTo(F);
-    const q = project();
-    expect(get(q, ops.pasteLayers(q, root(q), [cloneJson(get(p, first))], F)[0]!).start).toBe(0);
   });
 
   it('inserts at the nearest cut and pushes later clips with their overlays', () => {
@@ -542,6 +544,22 @@ describe('trimming', () => {
 });
 
 describe('speed and direction', () => {
+  it('thins out a keyframe on every frame when speeding up, and keeps the motion', () => {
+    for (const rate of [1.5, 2, 3, 4, 8]) {
+      const p = project();
+      const id = addMedia(p, 'v10', { target: 'primary', duration: 4 });
+      ops.toggleKeyframe(p, root(p), id, ['transform.x'], 0);
+      for (let i = 1; i <= 30; i += 1) ops.setProperties(p, root(p), id, { 'transform.x': i * 10 }, i * F);
+      ops.setSpeed(p, root(p), id, { mode: 'constant', rate });
+      const x = getAnimatable(get(p, id), 'transform.x')!;
+      const times = x.keyframes.map((k) => k.time);
+      times.slice(1).forEach((t, i) => expect(t - times[i]!).toBeGreaterThanOrEqual(0.5 * F - 1e-9));
+      expect(times.length).toBeGreaterThan(30 / rate / 2);
+      expect(x.keyframes.at(-1)!.value).toBe(300);
+      for (let t = 1 / rate; t > 0; t -= 0.01) expect(Math.abs(Number(sampleNumber(x as never, t)) - t * rate * 300)).toBeLessThan(10 * rate);
+    }
+  });
+
   it('rescales keyframes and markers and comes back to where it was', () => {
     const p = project();
     const id = addMedia(p, 'v10', { target: 'primary', duration: 5 });
@@ -580,6 +598,15 @@ describe('speed and direction', () => {
 });
 
 describe('media edits', () => {
+  it('names a replaced clip after its new file, unless the user named it', () => {
+    const { p, a, b } = story();
+    ops.updateLayer(p, root(p), b, { name: 'Opening shot' });
+    const [copy] = ops.duplicateLayers(p, root(p), [a]);
+    for (const id of [a, b, copy!]) ops.replaceMedia(p, root(p), id, 'img');
+    const file = p.assets.img!.name;
+    expect([a, b, copy!].map((id) => get(p, id).name)).toEqual([file, 'Opening shot', file]);
+  });
+
   it('freeze frame: the still looks like the clip at that moment and pushes the rest', () => {
     const { p, a, b, oa, ob } = story();
     ops.toggleKeyframe(p, root(p), a, ['transform.scaleX', 'transform.opacity'], 0);
@@ -957,6 +984,61 @@ describe('groups', () => {
   });
 });
 
+describe('pasting into another project', () => {
+  const bring = (from: Project, to: Project, layers: Layer[]) => {
+    to.assets = Object.fromEntries(ops.assetsOf(layers, from).map((a) => [a.id, a]));
+  };
+
+  it('puts storyline clips into the storyline there, and the rest above it', () => {
+    const { p: from, a, b, oa } = story();
+    const to = project();
+    const layers = cloneJson([a, b, oa].map((id) => get(from, id)));
+    bring(from, to, layers);
+    const ids = ops.pasteLayers(to, root(to), layers, 0, from);
+    expect(ids).toHaveLength(3);
+    expect(primaryOf(to).map((l) => [l.name, l.start])).toEqual([[get(from, a).name, 0], [get(from, b).name, 4]]);
+    expect(rootOf(to).tracks.filter((t) => t.kind === 'visual')).toHaveLength(1);
+    ok(to);
+  });
+
+  it('finds the media inside groups, and brings the group’s contents', () => {
+    const { p: from, a, b } = story();
+    const inner = ops.groupLayers(from, root(from), [a, b])!;
+    const outer = ops.groupLayers(from, root(from), [inner])!;
+    const to = project();
+    const layers = cloneJson([get(from, outer)]);
+    expect(ops.assetsOf(layers, from).map((x) => x.id)).toEqual(['v10']);
+    bring(from, to, layers);
+    expect(ops.pasteLayers(to, root(to), layers, 0, from)).toHaveLength(1);
+    expect(Object.values(to.comps).flatMap((c) => Object.values(c.layers)).filter((l) => l.type === 'video')).toHaveLength(2);
+    ok(to);
+  });
+
+  it('uses a file that is there already under the id it has there, and leaves out what is missing', () => {
+    const { p: from, a, c } = story();
+    const to = project();
+    to.assets = { mine: { ...from.assets.v10!, id: 'mine' } };
+    const layers = cloneJson([a, c].map((id) => get(from, id)));
+    const ids = ops.pasteLayers(to, root(to), layers, 0, from, { v10: 'mine' });
+    expect(ids.map((id) => getAs(to, id, 'video').assetId)).toEqual(['mine']);
+    ok(to);
+  });
+
+  it('fits keyframes to a lower frame rate', () => {
+    const from = project();
+    from.fps = 60;
+    const id = shape(from, 0, 2);
+    for (let i = 0; i < 12; i += 1) ops.toggleKeyframe(from, root(from), id, ['transform.x'], i / 60);
+    const to = project();
+    to.fps = 24;
+    const [copy] = ops.pasteLayers(to, root(to), cloneJson([get(from, id)]), 0, from);
+    const times = getAnimatable(get(to, copy!), 'transform.x')!.keyframes.map((k) => k.time);
+    expect(times.length).toBeGreaterThan(2);
+    times.slice(1).forEach((t, i) => expect(t - times[i]!).toBeGreaterThanOrEqual(0.5 / 24));
+    ok(to);
+  });
+});
+
 describe('copies', () => {
   it('counts on when a copy is copied', () => {
     const p = project();
@@ -993,6 +1075,16 @@ describe('copies', () => {
     ok(p);
     const alien = { ...cloneJson(getAs(p, a, 'video')), assetId: 'elsewhere' };
     expect(ops.pasteLayers(p, root(p), [alien], 0)).toEqual([]);
+    ok(p);
+  });
+
+  it('keeps what is in front in front, in whatever order it was picked', () => {
+    const p = project();
+    const back = shape(p, 1, 2);
+    const front = shape(p, 0, 2);
+    const ids = ops.pasteLayers(p, root(p), cloneJson([front, back].map((id) => get(p, id))), 5);
+    const byStart = (start: number) => ids.find((id) => Math.abs(get(p, id).start - start) < 1e-6)!;
+    expect(names(p).slice(0, 2)).toEqual([byStart(5), byStart(6)]);
     ok(p);
   });
 

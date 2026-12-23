@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import type { HistoryStore } from './storeTypes';
-import { finishGesture, isGestureActive, useProjectStore } from './useProjectStore';
+import { finishGesture, isGestureActive, joinSteps, useProjectStore } from './useProjectStore';
 
 const history = useProjectStore.temporal;
 
@@ -17,6 +17,7 @@ export const useHistoryStore = create<HistoryStore>()(() => ({
     if (isGestureActive()) finishGesture();
     history.getState().redo();
   },
+  join: joinSteps,
   clear: () => history.getState().clear(),
 }));
 

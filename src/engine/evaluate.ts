@@ -11,9 +11,9 @@
  *
  * All worklets; helpers come before callers.
  */
-import { clipAnimationDelta, neutralDelta } from './animationPresets';
-import { makeCurves, sampleCurves, sampleNumber } from './interpolation';
-import type { Curves, CurveValues } from './interpolation';
+import { clipAnimationDelta } from './animationPresets';
+import { averageUntil, makeCurves, makeTravel, RATES, sampleCurves, sampleNumber } from './interpolation';
+import type { Curves, CurveValues, Travel } from './interpolation';
 import {
   focalLengthFor,
   cameraView,
@@ -22,10 +22,12 @@ import {
   isInFront,
   matrixScale,
   multiply4,
+  positionForAnchor,
   translate4,
   unprojectPoint,
 } from './matrix';
 import type { TransformValues } from './matrix';
+import type { ClipDelta } from './animationPresets';
 import { clampedSourceTime } from './timeMap';
 import type {
   Animatable,
@@ -52,12 +54,15 @@ import type {
 const TIME_EPS = 1e-4;
 
 type Size = { width: number; height: number };
+type Delta = ClipDelta;
 
 type EffectMemo = {
   id: ID;
   type: ResolvedEffect['type'];
   preset: string | null;
   params: Curves;
+  /** Speeds with keyframes. The effect gets their average so far: see RATES. */
+  travels: Travel[];
   seen: CurveValues | null;
   value: ResolvedEffect | null;
 };
@@ -71,7 +76,8 @@ type LayerMemo = {
   contentSeen: CurveValues | null;
   effects: EffectMemo[];
   fx: ResolvedEffect[];
-  fxBlur: number;
+  /** `fx` holds effects of a clip animation, which are new in every frame. */
+  fxMoving: boolean;
   masks: MaskMemo[];
   resolvedMasks: ResolvedMask[];
   /** Own transform as a matrix. */
@@ -156,7 +162,14 @@ function layerMemo(layer: Layer): LayerMemo {
   const effects: EffectMemo[] = [];
   for (let i = 0; i < layer.effects.length; i++) {
     const e = layer.effects[i]!;
-    if (e.enabled) effects.push({ id: e.id, type: e.type, preset: e.preset, params: makeCurves(e.params), seen: null, value: null });
+    if (!e.enabled) continue;
+    const params = makeCurves(e.params);
+    const travels: Travel[] = [];
+    for (let k = 0; k < params.keys.length; k++) {
+      const key = params.keys[k]!;
+      if (RATES[key]) travels.push(makeTravel(key, params.moving[k] as Animatable<number>, RATES[key] === -1));
+    }
+    effects.push({ id: e.id, type: e.type, preset: e.preset, params, travels, seen: null, value: null });
   }
   const masks: MaskMemo[] = [];
   for (let i = 0; i < layer.masks.length; i++) {
@@ -176,7 +189,7 @@ function layerMemo(layer: Layer): LayerMemo {
     contentSeen: null,
     effects,
     fx: [],
-    fxBlur: 0,
+    fxMoving: false,
     masks,
     resolvedMasks: [],
     own: null,
@@ -446,24 +459,47 @@ function drawnSize(scene: Scene, comp: SceneComp, layer: Layer, memo: LayerMemo,
   return layerSize(scene, comp, layer, localTime);
 }
 
-function resolveEffects(memo: LayerMemo, localTime: number, blur: number): ResolvedEffect[] {
+/** What a clip animation adds to the effects of its layer. `unit` is 1 px of a 1080 px frame. */
+function pushAnimEffects(out: ResolvedEffect[], d: Delta, unit: number): void {
+  'worklet';
+  if (d.pixels > 1) out.push({ id: 'anim.pixels', type: 'pixelate', preset: null, params: { size: d.pixels } });
+  if (d.wave > 0.1) {
+    out.push({ id: 'anim.wave', type: 'wave', preset: null, params: { amplitude: d.wave, wavelength: 300 * unit, speed: 1.6, angle: 90 } });
+  }
+  if (d.glitch > 0.5) {
+    out.push({ id: 'anim.glitch', type: 'glitch', preset: null, params: { amount: Math.min(100, d.glitch), blockSize: 46 * unit, speed: 18 } });
+  }
+  if (d.split > 0.1) out.push({ id: 'anim.split', type: 'chromaticAberration', preset: null, params: { amount: d.split, angle: 0, radial: 0 } });
+  if (d.blur > 0.05) out.push({ id: 'anim.blur', type: 'gaussianBlur', preset: null, params: { radius: d.blur } });
+  if (d.smear > 0.5) out.push({ id: 'anim.smear', type: 'directionalBlur', preset: null, params: { distance: d.smear, angle: d.smearAngle } });
+  if (d.glow > 0.5) {
+    out.push({ id: 'anim.glow', type: 'glow', preset: null, params: { radius: 60 * unit, intensity: d.glow, threshold: 45, color: '#FFFFFF' } });
+  }
+}
+
+function resolveEffects(memo: LayerMemo, localTime: number, delta: Delta | null, comp: SceneComp): ResolvedEffect[] {
   'worklet';
   const list = memo.effects;
-  let same = memo.fxBlur === blur;
+  let changed = false;
   for (let i = 0; i < list.length; i++) {
     const e = list[i]!;
-    const params = sampleCurves(e.params, localTime);
-    if (params === e.seen) continue;
+    let params = sampleCurves(e.params, localTime);
+    if (e.travels.length > 0) {
+      params = { ...params };
+      for (let k = 0; k < e.travels.length; k++) params[e.travels[k]!.key] = averageUntil(e.travels[k]!, localTime);
+    } else if (params === e.seen) continue;
     e.seen = params;
     e.value = { id: e.id, type: e.type, preset: e.preset, params };
-    same = false;
+    changed = true;
   }
-  if (same) return memo.fx;
+  if (!changed && !memo.fxMoving && delta === null) return memo.fx;
   const out: ResolvedEffect[] = [];
   for (let i = 0; i < list.length; i++) out.push(list[i]!.value!);
-  if (blur > 0.05) out.push({ id: 'anim.blur', type: 'gaussianBlur', preset: null, params: { radius: blur } });
+  if (delta !== null) pushAnimEffects(out, delta, Math.min(comp.width, comp.height) / 1080);
+  // Most moves add nothing: then the list from before is still right.
+  if (!memo.fxMoving && out.length === list.length && !changed) return memo.fx;
   memo.fx = out;
-  memo.fxBlur = blur;
+  memo.fxMoving = out.length > list.length;
   return out;
 }
 
@@ -501,7 +537,7 @@ function resolveMasks(memo: LayerMemo, localTime: number): ResolvedMask[] {
   return out;
 }
 
-function resolveValues(layer: Layer, memo: LayerMemo, localTime: number, wipe: number): CurveValues {
+function resolveValues(layer: Layer, memo: LayerMemo, localTime: number, delta: Delta | null): CurveValues {
   'worklet';
   const v = sampleCurves(memo.content, localTime);
   if (v !== memo.contentSeen) {
@@ -514,7 +550,7 @@ function resolveValues(layer: Layer, memo: LayerMemo, localTime: number, wipe: n
       v['stroke.width'] = Math.max(0, v['stroke.width'] as number);
     }
   }
-  return wipe === 1 ? v : { ...v, 'anim.wipe': wipe };
+  return delta === null || delta.wipe === 1 ? v : { ...v, 'anim.wipe': delta.wipe, 'anim.wipeFrom': delta.wipeFrom };
 }
 
 /** The transition running on a layer at `time`, if any. Ranges tell where; compileScene widened them. */
@@ -569,7 +605,8 @@ function placeLayer(
   layer: Layer,
   time: number,
   view: Matrix4,
-  delta: ReturnType<typeof neutralDelta> | null,
+  delta: ClipDelta | null,
+  size: Size,
   overrides: LiveOverrides | null,
 ): Matrix4 {
   'worklet';
@@ -585,14 +622,48 @@ function placeLayer(
     return matrix;
   }
   const values = transformAt(layer, local, overrides);
+  const hinged = delta.pivotX !== 0 || delta.pivotY !== 0;
+  const px = (delta.pivotX * size.width) / 2;
+  const py = (delta.pivotY * size.height) / 2;
+  const before = hinged ? positionForAnchor(values, px, py) : null;
   values.scaleX *= delta.scaleX;
   values.scaleY *= delta.scaleY;
   values.rotation += delta.rotation;
+  values.rotationX += delta.turnX;
+  values.rotationY += delta.turnY;
+  values.skewX += delta.skewX;
   let m = composeTransform(values);
+  if (before !== null) {
+    // Where the pivot was, it stays.
+    m = multiply4(
+      translate4(
+        before.x - (m[0]! * px + m[1]! * py + m[3]!), before.y - (m[4]! * px + m[5]! * py + m[7]!), before.z - (m[8]! * px + m[9]! * py + m[11]!),
+      ),
+      m,
+    );
+  }
   if (ancestors !== null) m = multiply4(ancestors, m);
   // The offset is applied outside the parents, so a slide always clears the frame.
   if (delta.x !== 0 || delta.y !== 0) m = multiply4(translate4(delta.x, delta.y, 0), m);
   return multiply4(view, m);
+}
+
+/** Roughly how large a text is, for animations that turn about its edge. The compositor measures it exactly, but later. */
+function textSize(layer: Extract<Layer, { type: 'text' }>, values: CurveValues): Size {
+  'worklet';
+  const { text } = layer;
+  const font = values['text.fontSize'] as number;
+  const letter = font * 0.56 + (values['text.letterSpacing'] as number);
+  const lines = text.content.split('\n');
+  let width = 0;
+  let rows = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const full = lines[i]!.length * letter;
+    const box = text.boxWidth;
+    rows += box && box > 0 ? Math.max(1, Math.ceil(full / box)) : 1;
+    width = Math.max(width, box && box > 0 ? Math.min(full, box) : full);
+  }
+  return { width, height: rows * font * text.lineHeight };
 }
 
 function drawLayer(
@@ -610,7 +681,7 @@ function drawLayer(
   const live = overrides ? overrides[layer.id] : undefined;
   const alpha = live?.opacity ?? (sampleCurves(memo.transform, localTime).opacity as number);
   const opacity = Math.min(1, Math.max(0, alpha)) * (delta ? Math.min(1, Math.max(0, delta.opacity)) : 1);
-  const values = resolveValues(layer, memo, localTime, delta ? delta.wipe : 1);
+  const values = resolveValues(layer, memo, localTime, delta);
   const size = drawnSize(scene, comp, layer, memo, values, localTime);
   let sourceTime = 0;
   if (layer.type === 'video') {
@@ -624,11 +695,11 @@ function drawLayer(
     layer,
     localTime,
     sourceTime,
-    matrix: placeLayer(comp, layer, time, view, delta, overrides),
+    matrix: placeLayer(comp, layer, time, view, delta, layer.type === 'text' && delta !== null ? textSize(layer, values) : size, overrides),
     width: size.width,
     height: size.height,
     opacity,
-    effects: resolveEffects(memo, localTime, delta ? delta.blur : 0),
+    effects: resolveEffects(memo, localTime, delta, comp),
     masks: resolveMasks(memo, localTime),
     matte: layer.matte,
     values,
@@ -655,7 +726,11 @@ function noteRest(item: Item, comp: SceneComp, localTime: number): void {
   if (layer.transition) until = Math.min(until, 2 * layer.duration + layer.start - range.end);
   const memo = layerMemo(layer);
   const curves: Curves[] = [memo.transform, memo.content];
-  for (let i = 0; i < memo.effects.length; i++) curves.push(memo.effects[i]!.params);
+  for (let i = 0; i < memo.effects.length; i++) {
+    // An average goes on changing after the last keyframe.
+    if (memo.effects[i]!.travels.length > 0) return;
+    curves.push(memo.effects[i]!.params);
+  }
   for (let i = 0; i < memo.masks.length; i++) curves.push(memo.masks[i]!.shape);
   for (let i = 0; i < curves.length; i++) {
     const c = curves[i]!;
@@ -750,7 +825,11 @@ export function layerMatrix(
   const local = t - layer.start;
   const delta = isActive(comp, layerId, t) ? deltaAt(comp, layer, local) : null;
   const view = viewMatrix(comp, t, overrides, seenByCamera(layer));
-  return placeLayer(comp, layer, t, view, delta, overrides);
+  const size =
+    layer.type === 'text' && delta !== null
+      ? textSize(layer, sampleCurves(layerMemo(layer).content, local))
+      : layerSize(scene, comp, layer, local);
+  return placeLayer(comp, layer, t, view, delta, size, overrides);
 }
 
 /**

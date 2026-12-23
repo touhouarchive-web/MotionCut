@@ -60,7 +60,7 @@ function stage() {
     layer.text.content = content;
     return add(layer);
   };
-  const draw = (time = 0.5, scale = 0.5, options: { quality?: number; keepPixels?: number } = {}) => {
+  const draw = (time = 0.5, scale = 0.5, options: { quality?: number; keepPixels?: number; moving?: boolean } = {}) => {
     const canvas = new FakeCanvas();
     drawScene({
       canvas: canvas as unknown as SkCanvas, scene: compileScene({ ...project }), compId: root.id, time,
@@ -88,6 +88,38 @@ describe('drawScene', () => {
     const s = stage();
     s.video();
     expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+  });
+
+  it('gives pictures shown much smaller mipmaps, videos in a running preview only when tiny', () => {
+    const s = stage();
+    s.video();
+    s.image();
+    const draws = (scale: number, options = {}) => s.draw(0.5, scale, options).calls.map((c) => c.name).filter((n) => n.startsWith('drawImage'));
+    expect(draws(0.5)).toEqual(['drawImageRectOptions', 'drawImageOptions']);
+    expect(draws(0.3)).toEqual(['drawImageOptions', 'drawImageOptions']);
+    expect(draws(0.31, { moving: true })[0]).toBe('drawImageRectOptions');
+    expect(draws(0.15, { moving: true })[0]).toBe('drawImageOptions');
+    expect(draws(0.16, { moving: true, quality: 0.75 })[0]).toBe('drawImageRectOptions');
+  });
+
+  it('draws borders and shadows of a plain picture as shapes beneath it', () => {
+    const s = stage();
+    const layer = s.video();
+    layer.transform.scaleX.value = layer.transform.scaleY.value = 0.5;
+    layer.effects = [effect('border'), effect('dropShadow')];
+    const canvas = s.draw(0.5, 1);
+    expect(canvas.drawn()).toEqual(['drawColor', 'drawRRect', 'drawRRect', 'drawImageRectOptions']);
+    const [shadow, border] = canvas.calls.filter((c) => c.name === 'drawRRect');
+    expect((shadow!.paint!.maskFilter as FakeObject).kind).toBe('maskBlur');
+    expect(border!.paint!.maskFilter).toBeFalsy();
+    // Colours of the picture come first; anything else needs the filters.
+    layer.effects = [effect('colorAdjust', { contrast: 20 }), effect('border')];
+    s.root.layers = { ...s.root.layers, [layer.id]: { ...layer } };
+    expect(s.draw(0.5, 1).drawn()).toEqual(['drawColor', 'drawRRect', 'drawRect']);
+    s.root.layers = { ...s.root.layers, [layer.id]: { ...layer, effects: [effect('glow'), effect('border')] } };
+    expect(s.draw(0.5, 1).drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions']);
+    s.root.layers = { ...s.root.layers, [layer.id]: { ...layer, effects: [effect('chromaKey'), effect('border')] } };
+    expect(s.draw(0.5, 1).drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions']);
   });
 
   it('merges colour effects into that one draw', () => {
@@ -139,7 +171,7 @@ describe('drawScene', () => {
       source.visible = visible;
       picture.matte = { layerId: source.id, mode: 'alpha' };
       const canvas = s.draw();
-      expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'paragraph']);
+      expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageOptions', 'saveLayer', 'paragraph']);
       expect(canvas.calls.filter((c) => c.name === 'saveLayer')[1]!.paint!.blend).toBe(DST_IN);
     }
   });
@@ -161,7 +193,7 @@ describe('drawScene', () => {
     picture.matte = { layerId: source.id, mode: 'luma' };
     expect(s.draw().drawn()).toEqual(['drawColor']);
     s.root.layers = { ...s.root.layers, [picture.id]: { ...picture, matte: { layerId: source.id, mode: 'lumaInverted' } } };
-    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageOptions']);
   });
 
   it('survives mattes that point at each other', () => {
@@ -179,7 +211,7 @@ describe('drawScene', () => {
     (s.add(createSpecialLayer('adjustment')) as Layer).effects = [effect('gaussianBlur')];
     s.text('above');
     const names = s.draw().calls.map((c) => c.name).filter((n) => /^(saveLayer|restore|drawColor|drawImage.*|paragraph)$/.test(n));
-    expect(names.slice(0, 3)).toEqual(['saveLayer', 'drawColor', 'drawImageRectOptions']);
+    expect(names.slice(0, 3)).toEqual(['saveLayer', 'drawColor', 'drawImageOptions']);
     expect(names.indexOf('restore')).toBeLessThan(names.indexOf('paragraph'));
   });
 
@@ -187,7 +219,7 @@ describe('drawScene', () => {
     const s = stage();
     s.image();
     for (let i = 0; i < 2; i++) (s.add(createSpecialLayer('adjustment')) as Layer).effects = [effect('gaussianBlur')];
-    expect(s.draw().drawn()).toEqual(['saveLayer', 'saveLayer', 'drawColor', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['saveLayer', 'saveLayer', 'drawColor', 'drawImageOptions']);
   });
 
   it('adds the two sides of a dissolve to full strength in a layer of their own', () => {
@@ -216,16 +248,64 @@ describe('drawScene', () => {
     expect(canvas.calls.find((c) => c.name === 'drawImageRectOptions')!.paint!.alpha).toBeUndefined();
   });
 
+  describe('a transition that needs both pictures', () => {
+    const cut = () => {
+      const s = stage();
+      const a = s.video();
+      a.duration = 2;
+      a.transition = { type: 'ripple', duration: 1 };
+      const b = s.video(s.root, a.trackId);
+      b.start = 2;
+      return { ...s, a, b };
+    };
+
+    it('takes one filtered layer, and shows the plain clips at both ends', () => {
+      const s = cut();
+      expect(s.draw(1.5).drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+      const canvas = s.draw(1.75);
+      // The other clip is in the picture that goes into the filter.
+      expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions']);
+      expect(canvas.calls.find((c) => c.name === 'saveLayer')!.paint!.filter).toBeTruthy();
+      expect(s.draw(2.4999999).drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+    });
+
+    it('shows the other clip when one has no frame yet', () => {
+      for (const missing of ['a', 'b'] as const) {
+        const s = cut();
+        delete s.frames[s[missing].id];
+        expect(s.draw(1.9).drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+      }
+    });
+
+    it('leaves nothing behind', () => {
+      const s = cut();
+      s.draw(1.7);
+      s.draw(1.8);
+      const live = FakeObject.live;
+      for (let i = 0; i < 20; i++) s.draw(1.8 + i / 100, 0.5, { quality: 0.6 });
+      expect(FakeObject.live).toBeLessThanOrEqual(live + 4);
+    });
+
+    it('moves clips that fill a part of the frame within that part', () => {
+      const s = cut();
+      for (const l of [s.a, s.b]) {
+        l.transform.scaleX.value = l.transform.scaleY.value = 0.4;
+      }
+      s.a.transition = { type: 'slideLeft', duration: 1 };
+      expect(s.draw(1.9, 1).drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions']);
+    });
+  });
+
   it('clips hard masks and uses a layer for soft ones', () => {
     const s = stage();
     const layer = s.image();
     const mask = createMask('ellipse', { width: W, height: H });
     layer.masks = [mask];
-    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageOptions']);
     const t = stage();
     const soft = t.image();
     soft.masks = [{ ...mask, feather: { value: 50, keyframes: [] } }];
-    expect(t.draw().drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'drawPath']);
+    expect(t.draw().drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageOptions', 'saveLayer', 'drawPath']);
   });
 
   it('draws nothing for hidden, empty or off-screen layers', () => {

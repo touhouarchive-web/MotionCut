@@ -2,9 +2,10 @@ import { memo, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useDerivedValue } from 'react-native-reanimated';
 
+import { useHistoryStore } from '@/engine/historyStore';
 import type { Layer } from '@/engine/types';
 import { usePlayback } from '@/media/PlaybackProvider';
-import { Icon, Txt, useSegmentEasing, useTheme } from '@/ui';
+import { Icon, IconButton, Txt, useSegmentEasing, useTheme } from '@/ui';
 import { timecode } from '@/ui/timeline/layout';
 import { LiveText } from '@/ui/timeline/LiveText';
 import { isInitialRun } from '@/ui/timeline/refs';
@@ -14,13 +15,16 @@ import { type RailTarget, useAlightUi } from '../state/alightUi';
 
 type Props = { layer: Layer; height: number };
 
-/** In place of the transport while a curve is open: how far into the segment, and how long it is. */
+/** In place of the transport while a curve is open: how far into the segment, and how long it is, between undo and redo. */
 export const CurveReadouts = memo(function CurveReadouts({ layer, height }: Props) {
   const theme = useTheme();
   const rail = useAlightUi((s) => s.rail);
+  const { canUndo, canRedo, undo, redo } = useHistoryStore();
   return (
     <View style={[styles.row, { height, backgroundColor: theme.surface }]} testID="alight-curve-readouts">
-      {rail ? <Readouts layer={layer} rail={rail} /> : null}
+      <IconButton icon="lucide:undo-2" onPress={undo} disabled={!canUndo} accessibilityLabel="Undo" testID="alight-curve-undo" />
+      <View style={styles.middle}>{rail ? <Readouts layer={layer} rail={rail} /> : null}</View>
+      <IconButton icon="lucide:redo-2" onPress={redo} disabled={!canRedo} accessibilityLabel="Redo" testID="alight-curve-redo" />
     </View>
   );
 });
@@ -80,7 +84,8 @@ function Readouts({ layer, rail }: { layer: Layer; rail: RailTarget }) {
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 26 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6 },
+  middle: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 20 },
   item: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 4 },
   pressed: { opacity: 0.6 },
   time: { width: 68, height: 22, fontSize: 15 },

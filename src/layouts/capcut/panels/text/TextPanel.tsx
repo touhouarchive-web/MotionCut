@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, TextInput, View } from 'react-native';
 
-import type { ClipAnimationSlot, ID } from '@/engine/types';
+import type { ClipAnimationSlot } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { capcutTheme as theme } from '@/ui';
 
 import { look } from '../../look';
-import { getLayer, useGesture, useLayerOf } from '../../state/hooks';
+import { useGesture, useLayerOf } from '../../state/hooks';
 import { AnimationChoices } from '../AnimationPanel';
 import { DoneTick, PanelTabs, SubTabs, type TabOption, usePanelTab } from '../frame';
 import type { PanelProps } from '../parts';
 import { FontTab } from './FontTab';
 import { PresetTab } from './PresetTab';
 import { StyleTab } from './StyleTab';
+import { openWords } from './wordsSession';
 
 type Tab = 'presets' | 'font' | 'style' | 'animation';
 const TABS: TabOption<Tab>[] = [
@@ -60,15 +61,9 @@ export function TextPanel({ layerId }: PanelProps) {
   );
 }
 
-/** A text without words can't be seen or found on the canvas, so it goes when its field does. */
-function removeIfEmpty(id: ID): void {
-  const layer = getLayer(id);
-  if (layer?.type === 'text' && layer.text.content.trim() === '') useProjectStore.getState().removeLayers([id]);
-}
-
 function WordsField({ layerId, content, focus }: { layerId: string; content: string; focus: boolean }) {
-  // Stands before the gesture, whose own clean-up closes the undo step of the typing.
-  useEffect(() => () => removeIfEmpty(layerId), [layerId]);
+  // Stands before the gesture, whose own clean-up would close the undo step of the typing first.
+  useEffect(() => openWords(layerId), [layerId]);
   const gesture = useGesture();
   const input = useRef<TextInput>(null);
   /** Until it has worked once: after that the keyboard is the user's to close. */

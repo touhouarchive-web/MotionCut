@@ -30,10 +30,12 @@ import { closeRaster, isCanvasKit, makeImageFilter, openRaster, toShader } from 
 import type { RasterLayer } from './effects/backends';
 import { buildEffects, sameGraph, shaderNode } from './effects/graph';
 import type { EffectGraph, FilterInput, FilterNode } from './effects/graph';
+import { PACK_HEAVY, PACK_KEEPS_RECT, PACK_MOVING } from './effects/packs';
 import { boxRect, boxesMeet, flatten, growBox, invert3, mapBox, mul3, rasterScale, scale3, scaleBox, translate3 } from './effects/space';
 import type { Box, Mat3 } from './effects/space';
-import { pairMode, transitionSide } from './effects/transitions';
+import { needsBoth, pairMode, transitionSide } from './effects/transitions';
 import type { TransitionSide } from './effects/transitions';
+import { mixPair } from './effects/transitionShaders';
 import type { FontMap } from './fonts';
 import { dropPicture, keptPaint, layerCache, pixelsOf, setFlat, setPlacement, sharedRecorder, sweepCaches, tickCaches } from './layerCache';
 import type { FrameSplit, LayerCache, Underlay } from './layerCache';
@@ -112,14 +114,15 @@ const SCALES_PER_OCTAVE = 6;
 /** Effects that are computed on a picture of the layer, in passes of their own. The others are one look-up each. */
 const HEAVY: Partial<Record<EffectType, true>> = {
   gaussianBlur: true, directionalBlur: true, zoomBlur: true, glow: true, dropShadow: true, border: true, mosaicTile: true,
+  ...PACK_HEAVY,
 };
 /** Effects after which a solid rectangle is still one. */
 const KEEPS_RECT: Partial<Record<EffectType, true>> = {
   gaussianBlur: true, directionalBlur: true, zoomBlur: true, chromaticAberration: true, vignette: true, colorAdjust: true,
-  filter: true, grain: true, pixelate: true, wave: true, glitch: true,
+  filter: true, grain: true, pixelate: true, wave: true, glitch: true, ...PACK_KEEPS_RECT,
 };
 /** Effects that change with time alone. */
-const MOVING: Partial<Record<EffectType, true>> = { grain: true, wave: true, glitch: true };
+const MOVING: Partial<Record<EffectType, true>> = { grain: true, wave: true, glitch: true, ...PACK_MOVING };
 
 type Context = {
   scene: Scene;
@@ -137,6 +140,8 @@ type Context = {
   depth: number;
   quality: number;
   moving: boolean;
+  /** A video shown smaller than this gets mipmaps: in a running preview only a tiny one, and none on a phone that is behind. */
+  mipsBelow: number;
   /** Kept pixels: canvas px per raster px squared (0 = keep none), and how many more may be kept; shared by the whole frame. */
   budget: { zoom: number; px: number };
 };
@@ -218,6 +223,8 @@ function mediaContent(cache: LayerCache, holder: object, image: SkImage, rotatio
     const matrix = mediaMatrix(image.width(), image.height(), rotation, crop, width, height);
     const back = invert3(matrix);
     const src = back ? mapBox(back, frame) : null;
+    // All of an uncropped picture, to the last bit: anything less is a crop to Skia, and slower.
+    if (src) for (let i = 0; i < 4; i++) if (Math.abs(src[i]! - Math.round(src[i]!)) < 1e-3) src[i] = Math.round(src[i]!);
     m = {
       holder, width, height, matrix,
       src: src ? boxRect(src) : null,
@@ -284,28 +291,33 @@ function contentOf(ctx: Context, d: DrawLayer, cache: LayerCache): Content | nul
   }
 }
 
-/** Making mipmaps costs a copy: always worth it for stills (made once), for video only when shrinking a lot. */
-function mipmapFor(m: MediaContent, k: number) {
+/** Making mipmaps costs a copy: always worth it for stills (made once), for video only when shrinking it a lot. */
+function mipmapFor(m: MediaContent, k: number, below: number) {
   'worklet';
   // Output px per texture px.
   const scale = k * Math.hypot(m.matrix[0], m.matrix[3]);
-  return scale < (m.still ? 0.7 : 0.36) ? MIPMAP_LINEAR : MIPMAP_NONE;
+  return scale < (m.still ? 0.7 : below) ? MIPMAP_LINEAR : MIPMAP_NONE;
 }
 
 /** The canvas is in layer px here, `k` output px each. */
-function drawMedia(canvas: SkCanvas, m: MediaContent, cache: LayerCache, frame: Box, k: number, alpha: number, blend: SkBlendMode): void {
+function drawMedia(canvas: SkCanvas, m: MediaContent, frame: Box, k: number, below: number, paint: SkPaint): void {
   'worklet';
-  cache.picturePaint = cache.picturePaint ?? keptPaint();
-  const paint = setPlacement(cache.picturePaint, alpha, blend);
-  const mip = mipmapFor(m, k);
+  const mip = mipmapFor(m, k, below);
   const { matrix } = m;
-  if (matrix[1] === 0 && matrix[3] === 0 && matrix[0] > 0 && matrix[4] > 0) {
+  if (mip === MIPMAP_NONE && matrix[1] === 0 && matrix[3] === 0 && matrix[0] > 0 && matrix[4] > 0) {
     canvas.drawImageRectOptions(m.image, m.src, boxRect(frame), FILTER_LINEAR, mip, paint);
     return;
   }
   canvas.save();
-  canvas.concat(matrix);
-  canvas.drawImageRectOptions(m.image, m.src, m.src, FILTER_LINEAR, mip, paint);
+  if (mip === MIPMAP_NONE) {
+    canvas.concat(matrix);
+    canvas.drawImageRectOptions(m.image, m.src, m.src, FILTER_LINEAR, mip, paint);
+  } else {
+    // drawImageRect insists on the exact source rectangle, and Skia then ignores mipmaps.
+    if (m.cropped) canvas.clipRect(boxRect(frame), CLIP_INTERSECT, true);
+    canvas.concat(matrix);
+    canvas.drawImageOptions(m.image, 0, 0, FILTER_LINEAR, mip, paint);
+  }
   canvas.restore();
 }
 
@@ -354,6 +366,24 @@ function wipeOf(d: DrawLayer): number {
   'worklet';
   const w = d.values['anim.wipe'];
   return typeof w === 'number' ? Math.min(1, Math.max(0, w)) : 1;
+}
+
+/** The part of `box` that a clip-animation wipe has uncovered; ClipDelta says where each kind begins. */
+function uncovered(d: DrawLayer, box: Box, wipe: number): Box {
+  'worklet';
+  const from = d.values['anim.wipeFrom'];
+  const w = (box[2] - box[0]) * wipe;
+  const h = (box[3] - box[1]) * wipe;
+  const x = (box[0] + box[2]) / 2;
+  const y = (box[1] + box[3]) / 2;
+  switch (from) {
+    case 1: return [box[2] - w, box[1], box[2], box[3]];
+    case 2: return [box[0], box[1], box[2], box[1] + h];
+    case 3: return [box[0], box[3] - h, box[2], box[3]];
+    case 4: return [x - w / 2, box[1], x + w / 2, box[3]];
+    case 5: return [box[0], y - h / 2, box[2], y + h / 2];
+    default: return [box[0], box[1], box[0] + w, box[3]];
+  }
 }
 
 /** The matte's source at this moment; null when it isn't there now, undefined when there is no matte to apply. */
@@ -473,7 +503,8 @@ function drawContent(
 ): void {
   'worklet';
   if (c.media) {
-    drawMedia(canvas, c.media, cache, c.frame, k, alpha, blend);
+    cache.picturePaint = cache.picturePaint ?? keptPaint();
+    drawMedia(canvas, c.media, c.frame, k, ctx.mipsBelow, setPlacement(cache.picturePaint, alpha, blend));
   } else if (c.shape) {
     drawShape(canvas, c.shape, cache, alpha, blend);
   } else if (c.text) {
@@ -512,7 +543,7 @@ function paintPlain(
   const m = c.media;
   const upright = toScreen[1] === 0 && toScreen[3] === 0 && toScreen[6] === 0 && toScreen[7] === 0 && toScreen[8] === 1;
   if (
-    m && upright && toScreen[0] > 0 && toScreen[4] > 0 &&
+    m && upright && toScreen[0] > 0 && toScreen[4] > 0 && mipmapFor(m, k, ctx.mipsBelow) === MIPMAP_NONE &&
     m.matrix[1] === 0 && m.matrix[3] === 0 && m.matrix[0] > 0 && m.matrix[4] > 0
   ) {
     const f = c.frame;
@@ -521,7 +552,7 @@ function paintPlain(
     const dst = { x, y, width: (f[2] - f[0]) * toScreen[0], height: (f[3] - f[1]) * toScreen[4] };
     cache.picturePaint = cache.picturePaint ?? keptPaint();
     canvas.drawImageRectOptions(
-      m.image, m.src, dst, FILTER_LINEAR, mipmapFor(m, k), setPlacement(cache.picturePaint, d.opacity, blend),
+      m.image, m.src, dst, FILTER_LINEAR, MIPMAP_NONE, setPlacement(cache.picturePaint, d.opacity, blend),
     );
     return;
   }
@@ -713,8 +744,10 @@ function paintLayer(canvas: SkCanvas, ctx: Context, d: DrawLayer, place: Placeme
   if (side && side.clip) {
     // Whole pixels, so the two halves of a wipe meet without a seam.
     const x0 = Math.round(side.clip[0] * ctx.s);
-    const x1 = Math.round(side.clip[2] * ctx.s);
-    canvas.clipRect({ x: x0, y: 0, width: Math.max(0, x1 - x0), height: Math.ceil(screen[3]) }, CLIP_INTERSECT, false);
+    const x1 = side.clip[2] >= ctx.comp.width ? Math.ceil(screen[2]) : Math.round(side.clip[2] * ctx.s);
+    const y0 = Math.round(side.clip[1] * ctx.s);
+    const y1 = side.clip[3] >= ctx.comp.height ? Math.ceil(screen[3]) : Math.round(side.clip[3] * ctx.s);
+    canvas.clipRect({ x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) }, CLIP_INTERSECT, false);
   }
   let blend = place.blend;
   if (matte) {
@@ -729,8 +762,7 @@ function paintLayer(canvas: SkCanvas, ctx: Context, d: DrawLayer, place: Placeme
 
   canvas.concat(world);
   if (wipe < 1) {
-    const reveal: Box = [output[0], output[1], output[0] + (output[2] - output[0]) * wipe, output[3]];
-    canvas.clipRect(boxRect(reveal), CLIP_INTERSECT, true);
+    canvas.clipRect(boxRect(uncovered(d, output, wipe)), CLIP_INTERSECT, true);
   }
 
   const masks = d.masks.length > 0 ? maskCache(cache, d.masks, f[2] - f[0], f[3] - f[1]) : null;
@@ -739,7 +771,7 @@ function paintLayer(canvas: SkCanvas, ctx: Context, d: DrawLayer, place: Placeme
 
   // A picture whose effects only look up colours or a few pixels is one draw, without any layer.
   const media = content.media;
-  const mip = media ? mipmapFor(media, k) : MIPMAP_NONE;
+  const mip = media ? mipmapFor(media, k, ctx.mipsBelow) : MIPMAP_NONE;
   const oneDraw =
     media !== null && graph !== null && node !== null && graph.taps <= 9 && !softMasks && !(graph.jumps && mip !== MIPMAP_NONE) &&
     (graph.pointwise || (d.masks.length === 0 && (content.opaque || !media.cropped)));
@@ -839,7 +871,7 @@ function drawResting(canvas: SkCanvas, ctx: Context, d: DrawLayer, place: Placem
     const target = recorder.beginRecording();
     try {
       // Nothing in it is kept as pixels: that takes the recorder that is in use here.
-      paintLayer(target, { ...ctx, quality, moving: false, budget: { zoom: 0, px: 0 } }, d, asPixels ? PLAIN : place, cache, drawComp);
+      paintLayer(target, { ...ctx, quality, moving: false, mipsBelow: 0.36, budget: { zoom: 0, px: 0 } }, d, asPixels ? PLAIN : place, cache, drawComp);
     } finally {
       cache.picture = recorder.finishRecordingAsPicture();
       cache.quality = quality;
@@ -906,8 +938,7 @@ function drawAdjustmentCoverage(
   canvas.concat(mul3(scale3(ctx.s), flatten(d.matrix)));
   const wipe = wipeOf(d);
   if (wipe < 1) {
-    const rect = { x: -d.width / 2, y: -d.height / 2, width: d.width * wipe, height: d.height };
-    canvas.clipRect(rect, CLIP_INTERSECT, true);
+    canvas.clipRect(boxRect(uncovered(d, [-d.width / 2, -d.height / 2, d.width / 2, d.height / 2], wipe)), CLIP_INTERSECT, true);
   }
   canvas.saveLayer();
   drawMaskCoverage(canvas, maskCache(layerCache(d.layer), d.masks, d.width, d.height));
@@ -963,6 +994,63 @@ function adjustmentNode(ctx: Context, d: DrawLayer, drawComp: RenderComp): Filte
 
 // ───────────────────────────── A composition ─────────────────────────────
 
+/** The part of the frame a clip fills, raster px; all of it for anything that isn't an upright, solid picture. */
+function windowOf(d: DrawLayer, content: Content, s: number, frame: Box): Box {
+  'worklet';
+  const seen = content.opaque ? mapBox(toRaster(d.matrix, s), content.frame) : null;
+  if (!seen || !boxesMeet(seen, frame)) return frame;
+  return [Math.max(seen[0], frame[0]), Math.max(seen[1], frame[1]), Math.min(seen[2], frame[2]), Math.min(seen[3], frame[3])];
+}
+
+/**
+ * Two clips that a shader combines: the outgoing one is drawn into a layer, the
+ * incoming one is recorded and goes into that layer's filter. That is one more
+ * picture the size of the frame than two clips cost anyway, and only while the
+ * transition runs.
+ */
+function drawMixed(canvas: SkCanvas, given: Context, from: DrawLayer, to: DrawLayer, a: Content, b: Content, drawComp: RenderComp): void {
+  'worklet';
+  const t = from.transition!;
+  const base = canvas.save();
+  let ctx = given;
+  if (ctx.quality < 1) {
+    // Its passes cover the whole frame: everything goes in at the lower resolution.
+    canvas.scale(1 / ctx.quality, 1 / ctx.quality);
+    ctx = { ...ctx, s: ctx.s * ctx.quality, quality: 1 };
+  }
+  const frame: Box = [0, 0, ctx.comp.width * ctx.s, ctx.comp.height * ctx.s];
+  const one = windowOf(from, a, ctx.s, frame);
+  const two = windowOf(to, b, ctx.s, frame);
+  // Whole pixels that both pictures fill completely, so that their edges can be repeated.
+  const l = Math.ceil(Math.min(one[0], two[0]) - 0.02);
+  const top = Math.ceil(Math.min(one[1], two[1]) - 0.02);
+  const window: Box = [
+    l, top,
+    Math.max(l + 1, Math.floor(Math.max(one[2], two[2]) + 0.02)), Math.max(top + 1, Math.floor(Math.max(one[3], two[3]) + 0.02)),
+  ];
+  const all: Box = [0, 0, Math.ceil(frame[2] - 0.02), Math.ceil(frame[3] - 0.02)];
+
+  const recorder = track(Skia.PictureRecorder());
+  drawLayer(recorder.beginRecording(boxRect(all)), ctx, to, PLAIN, drawComp);
+  const picture = track(recorder.finishRecordingAsPicture());
+  const node = mixPair(t.type, t.progress, { window, frame, solid: a.opaque && b.opaque }, { op: 'picture', picture, box: all });
+
+  const paint = takePaint();
+  paint.setBlendMode(skBlendMode(t.progress < 0.5 ? from.layer.blendMode : to.layer.blendMode));
+  if (isCanvasKit()) {
+    const raster = openRaster(canvas, node, all, null, paint);
+    drawLayer(raster.canvas, ctx, from, PLAIN, drawComp);
+    closeRaster(raster);
+  } else {
+    paint.setImageFilter(track(makeImageFilter(node)));
+    canvas.saveLayer(paint, track(Skia.XYWHRect(0, 0, all[2], all[3])));
+    drawLayer(canvas, ctx, from, PLAIN, drawComp);
+    // The paint is used again and must not hold on to the video frames in the filter.
+    paint.setImageFilter(null);
+  }
+  canvas.restoreToCount(base);
+}
+
 /** Two clips in a transition, drawn as one picture. */
 function drawPair(canvas: SkCanvas, ctx: Context, from: DrawLayer, to: DrawLayer, drawComp: RenderComp): void {
   'worklet';
@@ -975,8 +1063,25 @@ function drawPair(canvas: SkCanvas, ctx: Context, from: DrawLayer, to: DrawLayer
   const fromBlend = skBlendMode(from.layer.blendMode);
   const toBlend = skBlendMode(to.layer.blendMode);
   // If a decoder hasn't delivered one of the two yet, show the other one in full instead of a dip.
-  const hasFrom = contentOf(ctx, from, layerCache(from.layer)) !== null;
-  const hasTo = contentOf(ctx, to, layerCache(to.layer)) !== null;
+  const fromContent = contentOf(ctx, from, layerCache(from.layer));
+  const toContent = contentOf(ctx, to, layerCache(to.layer));
+  const hasFrom = fromContent !== null;
+  const hasTo = toContent !== null;
+  const all: Box = [0, 0, width, height];
+  const one = fromContent ? windowOf(from, fromContent, 1, all) : all;
+  const two = toContent ? windowOf(to, toContent, 1, all) : all;
+  const full =
+    Math.min(one[0], two[0]) < 1 && Math.min(one[1], two[1]) < 1 && Math.max(one[2], two[2]) > width - 1 && Math.max(one[3], two[3]) > height - 1;
+  if (needsBoth(t.type, full)) {
+    if (fromContent && toContent && t.progress > 1e-4 && t.progress < 1 - 1e-4) {
+      drawMixed(canvas, ctx, from, to, fromContent, toContent, drawComp);
+    } else if (hasTo && (!hasFrom || t.progress > 0.5)) {
+      drawLayer(canvas, ctx, to, { side: null, blend: toBlend }, drawComp);
+    } else {
+      drawLayer(canvas, ctx, from, { side: null, blend: fromBlend }, drawComp);
+    }
+    return;
+  }
   if (!hasTo) a.alpha = 1;
   if (!hasFrom) b.alpha = 1;
   if (mode === 'cross') {
@@ -1117,6 +1222,7 @@ export function drawScene(args: DrawSceneArgs): void {
       depth: 0,
       quality: quality > 0 && quality < 1 ? quality : 1,
       moving: args.moving === true,
+      mipsBelow: args.moving !== true ? 0.36 : quality < 1 ? 0 : 0.2,
       budget: { zoom: isCanvasKit() ? 0 : (args.keepPixels ?? 0) * (args.keepPixels ?? 0), px: PIXEL_BUDGET },
     };
     renderComp(canvas, ctx, true);

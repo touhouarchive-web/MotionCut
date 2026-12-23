@@ -856,7 +856,15 @@ describe('drawing', () => {
     const bent = t.m.draft.value!.path.nodes[1]!;
     expect(bent.outX).toBeCloseTo(-bent.inX);
     expect(Math.hypot(bent.outX, bent.outY)).toBeGreaterThan(20);
+    // For the canvas of the other layout, which reads it before it has a size.
+    expect(editor().unfinishedPath?.path).toEqual(t.m.draft.value!.path);
+    const { view } = t.m;
+    const size = view.value;
+    view.value = { width: 0, height: 0 };
+    expect(pathStatus(t.c).count).toBe(3);
+    view.value = size;
     t.tap({ x: 126, y: 116 });
+    expect(editor().unfinishedPath).toBeNull();
     const layer = layerNow<ShapeLayer>(editor().selectedLayerIds[0]!);
     expect(layer.shape.path!.closed).toBe(true);
     expect(layer.fill.type).toBe('solid');

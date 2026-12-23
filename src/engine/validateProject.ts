@@ -20,6 +20,7 @@ import {
 import { createId } from './ids';
 import { repairProject } from './timelineOps';
 import { retimedDuration } from './timeMap';
+import { isTransition } from './transitionList';
 import type {
   Animatable,
   AudioLayer,
@@ -41,7 +42,6 @@ import type {
   TextLayer,
   Track,
   TransformKey,
-  Transition,
   VectorPath,
   VideoLayer,
 } from './types';
@@ -70,10 +70,6 @@ const id = (v: unknown, prefix: string) => (typeof v === 'string' && v !== '' &&
 const BLEND_MODES: readonly BlendMode[] = [
   'normal', 'multiply', 'screen', 'overlay', 'add', 'difference', 'darken', 'lighten', 'colorDodge', 'colorBurn',
   'hardLight', 'softLight', 'exclusion', 'hue', 'saturation', 'color', 'luminosity',
-];
-const TRANSITIONS: readonly Transition['type'][] = [
-  'dissolve', 'fadeBlack', 'fadeWhite', 'slideLeft', 'slideRight', 'slideUp', 'slideDown', 'wipeLeft', 'wipeRight',
-  'zoomIn', 'zoomOut', 'spin', 'blur',
 ];
 const EASE_MODES = ['in', 'out', 'inOut'] as const;
 
@@ -368,9 +364,7 @@ function readLayer(raw: unknown, key: ID, assets: Record<ID, MediaAsset>): Layer
   const a = object(raw.animations);
   layer.animations = { in: readClipAnimation(a.in), out: readClipAnimation(a.out), combo: readClipAnimation(a.combo) };
   const tr = object(raw.transition);
-  layer.transition = TRANSITIONS.includes(tr.type as Transition['type'])
-    ? { type: tr.type as Transition['type'], duration: num(tr.duration, 0.5, 0) }
-    : null;
+  layer.transition = isTransition(tr.type) ? { type: tr.type, duration: num(tr.duration, 0.5, 0) } : null;
   layer.markers = list(raw.markers).filter(isNumber);
   return layer;
 }

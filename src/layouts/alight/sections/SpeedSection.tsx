@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { retimedDuration } from '@/engine/timeMap';
@@ -9,6 +10,7 @@ import { Chip, formatDuration, formatRate, Segmented, Slider, SpeedCurveEditor, 
 import { Spread, Stack, Wrap } from '../common/parts';
 import { useLayer } from '../common/project';
 import { useRailTarget } from '../Dock/rail';
+import { SectionPanel } from '../Dock/sectionPanel';
 import type { SectionProps } from './types';
 
 const MODES: { value: Speed['mode']; label: string }[] = [
@@ -16,10 +18,13 @@ const MODES: { value: Speed['mode']; label: string }[] = [
   { value: 'curve', label: 'Curve' },
 ];
 const RATES = [0.25, 0.5, 1, 1.5, 2, 4];
+/** The panel minus its padding, the switch above the graph and the gap between them: the whole graph shows without scrolling. */
+const AROUND_GRAPH = 6 + 32 + tokens.space.sm + 6;
 const FLAT_CURVE: SpeedPoint[] = [0, 0.25, 0.5, 0.75, 1].map((x) => ({ x, rate: 1 }));
 
 export function SpeedSection({ layerId }: SectionProps) {
   const layer = useLayer(layerId);
+  const panel = useContext(SectionPanel);
   useRailTarget(null);
   const setSpeed = useProjectStore((s) => s.setSpeed);
   const updateLayer = useProjectStore((s) => s.updateLayer);
@@ -28,6 +33,7 @@ export function SpeedSection({ layerId }: SectionProps) {
   if (layer?.type !== 'video' && layer?.type !== 'audio') return null;
 
   const { speed } = layer;
+  const curved = speed.mode === 'curve';
   const span = layer.sourceOut - layer.sourceIn;
   const change = (next: Speed) => setSpeed(layerId, next);
   const setMode = (mode: Speed['mode']) => {
@@ -36,8 +42,8 @@ export function SpeedSection({ layerId }: SectionProps) {
   };
 
   return (
-    <Stack>
-      <Segmented options={MODES} value={speed.mode} onChange={setMode} accessibilityLabel="Kind of speed change" />
+    <Stack gap={curved ? tokens.space.sm : undefined}>
+      <Segmented options={MODES} value={speed.mode} onChange={setMode} size={curved ? 'sm' : 'md'} accessibilityLabel="Kind of speed change" />
       {speed.mode === 'constant' ? (
         <View style={styles.group}>
           <Slider
@@ -60,7 +66,7 @@ export function SpeedSection({ layerId }: SectionProps) {
           </Wrap>
         </View>
       ) : (
-        <SpeedCurveEditor layerId={layerId} speed={speed} onBegin={beginGesture} onChange={change} onEnd={endGesture} />
+        <SpeedCurveEditor layerId={layerId} speed={speed} height={Math.max(110, panel.height - AROUND_GRAPH)} compact onBegin={beginGesture} onChange={change} onEnd={endGesture} />
       )}
       <Spread>
         <Txt dim tabular>

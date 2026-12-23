@@ -104,6 +104,9 @@ export function makeRecorder(Skia) {
     drawRect(r, p) { this.ops.push(['drawRect', finite(box(r), 'rect'), paintOf(p)]); }
     drawRRect(r, p) { this.ops.push(['drawRRect', finite(box(r.rect), 'rrect'), r.rx, r.ry, paintOf(p)]); }
     drawPath(path, p) { this.ops.push(['drawPath', ref(path, 'path'), paintOf(p)]); }
+    drawImageOptions(image, x, y, filter, mip, p) {
+      this.ops.push(['drawImage', ref(image, 'image'), ...finite([x, y], 'position'), filter, mip, paintOf(p)]);
+    }
     drawImageRectOptions(image, src, dst, filter, mip, p) {
       this.ops.push(['drawImageRect', ref(image, 'image'), finite(box(src), 'src'), finite(box(dst), 'dst'), filter, mip, paintOf(p)]);
     }

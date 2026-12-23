@@ -211,16 +211,18 @@ function rasterise(node: FilterNode, source: SkImage, region: Region): SkImage {
 }
 
 /** Room a blur that repeats the picture's edge needs outside of it. Skia's own filters find this out themselves. */
-function edgeRoom(node: FilterInput): number {
+function edgeRoom(node: FilterInput, seen: FilterNode[]): number {
   'worklet';
-  if (!node || node.op === 'picture') return 0;
-  if (node.op === 'blend') return Math.max(edgeRoom(node.back), edgeRoom(node.front));
+  // Inputs are shared between steps; once is enough.
+  if (!node || node.op === 'picture' || seen.indexOf(node) >= 0) return 0;
+  seen.push(node);
+  if (node.op === 'blend') return Math.max(edgeRoom(node.back, seen), edgeRoom(node.front, seen));
   if (node.op === 'shader') {
     let room = 0;
-    for (let i = 0; i < node.inputs.length; i++) room = Math.max(room, edgeRoom(node.inputs[i] ?? null));
+    for (let i = 0; i < node.inputs.length; i++) room = Math.max(room, edgeRoom(node.inputs[i] ?? null, seen));
     return room;
   }
-  return Math.max(node.op === 'blur' && node.rect ? node.sigma * 3 : 0, edgeRoom(node.input));
+  return Math.max(node.op === 'blur' && node.rect ? node.sigma * 3 : 0, edgeRoom(node.input, seen));
 }
 
 /** The browser path keeps pictures in the graph's nodes; they end with the frame, a graph may not. */
@@ -254,7 +256,7 @@ export type RasterLayer = {
 export function openRaster(canvas: SkCanvas, node: FilterNode, output: Box, visible: Box | null, paint: SkPaint): RasterLayer {
   'worklet';
   const region: Region = { x: 0, y: 0, w: 0, h: 0 };
-  const b = growBox(output, 2 + edgeRoom(node));
+  const b = growBox(output, 2 + edgeRoom(node, []));
   if (visible) {
     // Keep some of what is off screen: blurs still pull it in.
     const margin = Math.max(output[2] - output[0], output[3] - output[1]) * 0.25 + 64;

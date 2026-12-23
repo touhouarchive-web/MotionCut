@@ -3,6 +3,7 @@ import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnUI } from 'react-native-worklets';
 
 import { useEditorStore } from '@/engine/useEditorStore';
+import type { EditorStore } from '@/engine/storeTypes';
 import type { ID } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import type { Playback } from '@/media/types';
@@ -13,6 +14,7 @@ import { createBridge } from './bridge';
 import type { Ctx } from './frame';
 import type { PathStatus } from './gesture';
 import { textMeasure } from './measure';
+import { emptyDraft } from './model';
 import type { Bridge, Draft, DrawMode, GizmoLook, GizmoMode, LiveEdit, OverlayModel, PendingEdit } from './model';
 import { addPending, expirePending, settlePending } from './settle';
 import type { Guide } from './snapMath';
@@ -43,6 +45,13 @@ function resetDrawingOnUI(m: OverlayModel): void {
   m.node.value = -1;
   // A finished drawing stays until its layer is in the scene.
   if (m.draft.value !== null && !m.draft.value.sent) m.draft.value = null;
+}
+
+/** Goes on with a pen path that was begun on the canvas of the other layout. */
+function restorePathOnUI(m: OverlayModel, token: number, kept: NonNullable<EditorStore['unfinishedPath']>): void {
+  'worklet';
+  m.draft.value = { ...emptyDraft(token, 'pen', kept.maskLayerId, kept.maskId), path: kept.path };
+  m.node.value = kept.path.nodes.length - 1;
 }
 
 /** Another layer has other nodes. Leaves a pen drawing alone, whose node this also is. */
@@ -145,6 +154,13 @@ export function useOverlayModel(options: {
     if (drawMode !== 'maskPath') lasso.value = true;
     scheduleOnUI(resetDrawingOnUI, m);
   }, [activeMaskId, drawMode, maskId, mode, lasso, m]);
+  // After the effect above, which starts with an empty drawing.
+  useEffect(() => {
+    const kept = useEditorStore.getState().unfinishedPath;
+    if (kept === null) return;
+    if (kept.maskLayerId !== null) lasso.value = false;
+    scheduleOnUI(restorePathOnUI, m, Date.now(), kept);
+  }, [m, lasso]);
   useEffect(() => {
     // Zoomed in to draw: CapCut mode has no button for going back.
     if (look === 'simple' && drawMode === null) workspace.value = withTiming(FIT_VIEW, { duration: 180 }) as unknown as WorkspaceView;

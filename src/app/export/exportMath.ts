@@ -9,10 +9,19 @@ export type ResolutionValue = (typeof RESOLUTIONS)[number]['value'];
 
 export const FRAME_RATES = [
   { value: '24', label: '24' },
+  { value: '25', label: '25' },
   { value: '30', label: '30' },
+  { value: '50', label: '50' },
   { value: '60', label: '60' },
 ] as const;
 export type FrameRateValue = (typeof FRAME_RATES)[number]['value'];
+
+/** The option a sheet starts on: the project's own rate, or the closest there is. */
+export function nearest<T extends string>(options: readonly { value: T }[], wanted: number): T {
+  return options.reduce((best, o) =>
+    Math.abs(Number(o.value) - wanted) < Math.abs(Number(best.value) - wanted) ? o : best,
+  ).value;
+}
 
 export const QUALITIES = [
   { value: 'low', label: 'Smaller file' },

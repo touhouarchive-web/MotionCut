@@ -239,8 +239,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       if (lastCompiled?.project === project && lastCompiled.compId === wantedComp) return;
       const compiled = compileScene(project);
       lastCompiled = { project, compId: wantedComp };
-      const comp = compiled.comps[wantedComp];
-      const length = comp?.duration ?? 0;
+      const empty = Object.keys(project.comps[wantedComp]?.layers ?? {}).length === 0;
+      // A scene is never shorter than a frame. With nothing in it the playhead still has only 0 to stand on.
+      const length = empty ? 0 : (compiled.comps[wantedComp]?.duration ?? 0);
       const sameProject = before?.project.id === project.id;
 
       if (!sameProject) {
@@ -267,7 +268,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         scene: compiled,
         compId: wantedComp,
         duration: length,
-        empty: Object.keys(project.comps[wantedComp]?.layers ?? {}).length === 0,
+        empty,
       };
       if (before?.scene !== compiled) scene.value = compiled;
       if (before?.compId !== wantedComp) activeCompId.value = wantedComp;

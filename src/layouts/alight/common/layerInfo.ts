@@ -1,4 +1,6 @@
-import type { ID, Layer, LayerType, Track, TransitionType } from '@/engine/types';
+import { LAYER_COLORS } from '@/engine/factories';
+import { lerpColor } from '@/engine/interpolation';
+import type { ID, Layer, LayerType, Track } from '@/engine/types';
 
 const TYPE_ICON: Record<LayerType, string> = {
   video: 'lucide:clapperboard',
@@ -64,6 +66,12 @@ export const COLOR_TAGS: { value: string; label: string }[] = [
   { value: '#9AA3B0', label: 'Grey' },
 ];
 
+/** A layer that nobody tagged has the colour of its type. */
+export const untagged = (layer: Layer): string => LAYER_COLORS[layer.type];
+export const isTagged = (layer: Layer): boolean => layer.colorTag.toUpperCase() !== untagged(layer).toUpperCase();
+/** The tag as a bar in the timeline: dark enough for the white name on it. */
+export const tagBarColor = (layer: Layer): string | undefined => (isTagged(layer) ? lerpColor(layer.colorTag, '#000000', 0.28) : undefined);
+
 export const isPrimary = (track: Track | null | undefined): boolean => track?.kind === 'primary';
 
 /** Layers that may become the parent of `id`: no audio, not itself, and no loops. */
@@ -106,19 +114,3 @@ export function matteCandidates(id: ID, layers: Record<ID, Layer>, order: ID[]):
 export function cutOutBy(id: ID, layers: Record<ID, Layer>): Layer | null {
   return Object.values(layers).find((layer) => layer.matte?.layerId === id) ?? null;
 }
-
-export const TRANSITIONS: { id: TransitionType; label: string; icon: string }[] = [
-  { id: 'dissolve', label: 'Dissolve', icon: 'lucide:blend' },
-  { id: 'fadeBlack', label: 'Fade to black', icon: 'lucide:circle' },
-  { id: 'fadeWhite', label: 'Fade to white', icon: 'lucide:circle' },
-  { id: 'slideLeft', label: 'Slide left', icon: 'lucide:arrow-left' },
-  { id: 'slideRight', label: 'Slide right', icon: 'lucide:arrow-right' },
-  { id: 'slideUp', label: 'Slide up', icon: 'lucide:arrow-up' },
-  { id: 'slideDown', label: 'Slide down', icon: 'lucide:arrow-down' },
-  { id: 'wipeLeft', label: 'Wipe left', icon: 'lucide:arrow-left-to-line' },
-  { id: 'wipeRight', label: 'Wipe right', icon: 'lucide:arrow-right-to-line' },
-  { id: 'zoomIn', label: 'Zoom in', icon: 'lucide:zoom-in' },
-  { id: 'zoomOut', label: 'Zoom out', icon: 'lucide:zoom-out' },
-  { id: 'spin', label: 'Spin', icon: 'lucide:rotate-cw' },
-  { id: 'blur', label: 'Blur', icon: 'lucide:wind' },
-];

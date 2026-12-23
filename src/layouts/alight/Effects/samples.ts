@@ -1,7 +1,10 @@
-import { type EffectCategory, EFFECTS, FILTER_PRESETS } from '@/engine/effectRegistry';
-import { createEffect, createMask, createShapeLayer } from '@/engine/factories';
+import { scaleEffect } from '@/engine/canvasScale';
+import { type EffectCategory, EFFECTS } from '@/engine/effectRegistry';
+import { effectFrom, LOOKS } from '@/engine/effects/looks';
+import { createEffect, createMask, createShapeLayer, createTextLayer } from '@/engine/factories';
 import type { BlendMode, Effect, EffectType, Layer, ShapeKind, ShapeLayer, VectorPath } from '@/engine/types';
 
+import type { MenuItem } from '../../effects/catalog';
 import { polyline, smooth } from '../AddDrawer/paths';
 import { shoot, type Shot } from '../Pictures/scene';
 import type { StylePreset } from '../presets/stylePresets';
@@ -140,7 +143,7 @@ const square = (build: (group: Group) => Layer[]) => shoot({ width: SIDE, height
 const compared = (layers: () => Layer[], fx: Effect) =>
   square((group) => [group(layers()), rightOf(having(group(layers()), fx), 0.5)]);
 
-const EFFECT_SHOTS: Record<EffectType, () => Shot> = {
+const EFFECT_SHOTS: Partial<Record<EffectType, () => Shot>> = {
   gaussianBlur: () => square(() => [paper(), having(star('#4A90E2'), effect('gaussianBlur', { radius: 16 }))]),
   directionalBlur: () => square(() => [paper(), having(shape('ellipse', { w: 190, fill: '#2F6FD6' }), effect('directionalBlur', { distance: 130 }))]),
   zoomBlur: () => square((group) => [having(group(landscape()), effect('zoomBlur', { amount: 42 }))]),
@@ -166,8 +169,7 @@ const EFFECT_SHOTS: Record<EffectType, () => Shot> = {
 };
 
 const WIDE = { width: 540, height: 180, background: '#141720' };
-const CATEGORY_SHOTS: Record<EffectCategory, () => Shot> = {
-  color: () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('filter', { intensity: 100 }, 'cyber')), 0.5, 540)]),
+const CATEGORY_SHOTS: Partial<Record<EffectCategory, () => Shot>> = {
   blur: () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('gaussianBlur', { radius: 22 })), 0.5, 540)]),
   distort: () => shoot(WIDE, (group) => [having(group(stripes(540)), effect('wave', { amplitude: 24, wavelength: 250 }))]),
   edge: () =>
@@ -182,8 +184,71 @@ const CATEGORY_SHOTS: Record<EffectCategory, () => Shot> = {
       having(group(plane(0.62), SCREEN), effect('chromaKey', { color: SCREEN })),
       rightOf(group(plane(0.62), SCREEN), 0.52, WIDE.width),
     ]),
-  stylize: () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('pixelate', { size: 22 })), 0.4, 540)]),
+  retro: () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('pixelate', { size: 22 })), 0.4, 540)]),
 };
+
+type Subject = NonNullable<NonNullable<(typeof EFFECTS)[EffectType]['sample']>['subject']>;
+
+/** A street at night: neon outlines and points of light on black, for everything that glows. */
+const night = (): Layer[] => [
+  shape('ellipse', { x: -38, y: -34, w: 176, stroke: '#FF3D9A', strokeWidth: 13 }),
+  shape('polygon', { x: 66, y: 34, w: 176, points: 3, stroke: '#2DE2E6', strokeWidth: 12 }),
+  shape('star', { x: 104, y: -112, w: 58, points: 4, inner: 0.3, fill: '#FFFFFF' }),
+  ...[-146, -112, -70, -22, 34, 84, 132].map((x, i) => shape('ellipse', { x, y: 134 + (i % 3) * 7, w: [13, 8, 16, 9, 14, 8, 12][i]!, fill: i % 2 ? '#FFFFFF' : '#FFC861' })),
+];
+
+/** One short word, for effects that are made for titles. */
+function word(content: string, color: string): Layer {
+  const layer = createTextLayer({ content, fontFamily: 'Montserrat', bold: true }, 10, SIDE);
+  layer.text.fontSize.value = 128;
+  layer.text.color.value = color;
+  return layer;
+}
+
+/** The subject wearing the effects. Their settings are meant for 1080p, and this picture is smaller. */
+function dressed(effects: Effect[], subject: Subject | undefined, time: number | undefined): Shot {
+  // Edges are drawn stronger than life, or they would be lost at the size of a tile.
+  for (const e of effects) scaleEffect(e, subject === 'shape' ? 0.65 : SIDE / 1080);
+  const stage = { width: SIDE, height: SIDE, background: '#141720' };
+  return shoot(
+    stage,
+    (group) => {
+      switch (subject) {
+        case 'shape':
+          return [paper(), having(star('#FF7A59'), ...effects)];
+        case 'text':
+          return [paper('#1D2140'), having(word('Text', '#FFFFFF'), ...effects)];
+        case 'dark':
+          return [having(group(night(), '#07080F'), ...effects)];
+        default:
+          // On a solid ground: a picture with gaps can't be repeated beyond its edges.
+          return [having(group(landscape(), '#14213D'), ...effects)];
+      }
+    },
+    time,
+  );
+}
+
+/** An effect of a pack on the picture its definition asks for. */
+function packShot(type: EffectType): Shot {
+  const { params, subject, time } = EFFECTS[type].sample ?? {};
+  return dressed([effect(type, params ?? {})], subject, time);
+}
+
+/** Pictures for categories whose first effect doesn't speak for the rest. */
+const SPOKESMAN: Partial<Record<EffectCategory, EffectType>> = {
+  light: 'lensFlare', color: 'duotone', motion: 'echoTrail', particles: 'petals', art: 'crosshatch', repeat: 'gridRepeat', reveal: 'blockDissolve',
+};
+
+/** An effect of the category over the right half of our picture. */
+function categoryDefault(category: EffectCategory): Shot {
+  const type = SPOKESMAN[category] ?? Object.values(EFFECTS).find((e) => e.category === category)?.type;
+  if (!type) return shoot(WIDE, (group) => [group(landscape(540))]);
+  const { params, time } = EFFECTS[type].sample ?? {};
+  const fx = effect(type, params ?? {});
+  scaleEffect(fx, SIDE / 1080);
+  return shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540), '#14213D'), fx), 0.4, 540)], time);
+}
 
 const made = new Map<string, Shot>();
 function once(key: string, make: () => Shot): Shot {
@@ -196,9 +261,32 @@ function once(key: string, make: () => Shot): Shot {
 
 export const effectShot = (type: EffectType, preset: string | null = null): Shot =>
   once(`fx:${type}:${preset}`, () =>
-    preset ? square((group) => [having(group(landscape()), effect(type, { intensity: 100 }, preset))]) : EFFECT_SHOTS[type](),
+    preset ? square((group) => [having(group(landscape()), effect(type, { intensity: 100 }, preset))]) : (EFFECT_SHOTS[type]?.() ?? packShot(type)),
   );
-export const categoryShot = (category: EffectCategory): Shot => once(`cat:${category}`, CATEGORY_SHOTS[category]);
+export const categoryShot = (category: EffectCategory): Shot => once(`cat:${category}`, () => CATEGORY_SHOTS[category]?.() ?? categoryDefault(category));
+
+/** What the tile of anything in the menus shows. */
+export function itemShot(item: MenuItem): Shot {
+  if (item.kind === 'look') return once(item.id, () => dressed(item.steps.map(effectFrom), item.look?.subject, item.look?.time));
+  const step = item.steps[0]!;
+  return effectShot(step.type, step.preset ?? null);
+}
+
+/** The three wide tiles that aren't categories of effects. */
+export const looksShot = (): Shot =>
+  once('cat:looks', () =>
+    shoot(WIDE, (group) => [
+      group(landscape(540)),
+      ...SHOWN_LOOKS.map((id, i) => {
+        const effects = (LOOKS.find((l) => l.id === id)?.steps ?? []).map(effectFrom);
+        for (const e of effects) scaleEffect(e, SIDE / 1080);
+        return rightOf(having(group(landscape(540), '#14213D'), ...effects), i / 3, 540);
+      }),
+    ]),
+  );
+export const filtersShot = (): Shot =>
+  once('cat:filters', () => shoot(WIDE, (group) => [group(landscape(540)), rightOf(having(group(landscape(540)), effect('filter', { intensity: 100 }, 'noir')), 0.5, 540)]));
+const SHOWN_LOOKS = ['openingTheme', 'mainframe', 'atticReel'];
 
 const ALPHA_EFFECTS: EffectType[] = ['border', 'dropShadow'];
 /** The look of a preset on our sample; null if it only moves things. */
@@ -223,18 +311,3 @@ export function presetShot(preset: StylePreset): Shot | null {
     }),
   );
 }
-
-/** Everything the browser offers: each effect, and each look of the filter as a tile of its own. */
-export type EffectChoice = { id: string; type: EffectType; preset: string | null; label: string; category: EffectCategory; words: string };
-export const EFFECT_CHOICES: EffectChoice[] = Object.values(EFFECTS).flatMap((def): EffectChoice[] => {
-  const words = [def.label, ...def.params.map((p) => p.label)].join(' ').toLowerCase();
-  const own: EffectChoice = { id: def.type, type: def.type, preset: null, label: def.label, category: def.category, words };
-  if (def.type !== 'filter') return [own];
-  return FILTER_PRESETS.filter((p) => p.id !== 'none').map((p) => ({
-    ...own,
-    id: `filter:${p.id}`,
-    preset: p.id,
-    label: p.label,
-    words: `${words} ${p.label.toLowerCase()}`,
-  }));
-});

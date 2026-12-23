@@ -25,6 +25,7 @@
 import { applyEasing, splitBezier, splitEasing, stepCount, stepsEasing } from './bezierMath';
 import { scaleContents, scaleEffect, scaleLayer, scaleMask } from './canvasScale';
 import { effectiveTransition, isVisual } from './compileScene';
+import { effectFrom, type EffectStep } from './effects/looks';
 import {
   DEFAULT_SHORT_SIDE,
   aspectSize,
@@ -443,20 +444,29 @@ function setMarkers(layer: Layer, times: number[], fps: number): void {
   if (out.length !== layer.markers.length || out.some((t, i) => t !== layer.markers[i])) layer.markers = out;
 }
 
-/** Keeps keyframes in order with at most one per frame. `keep` survives a clash; else the later one does. */
+/**
+ * Keeps keyframes in order with at most one per frame. `keep` survives a clash;
+ * else the later one does. A longer run, as when a clip with a keyframe on every
+ * frame is sped up, is thinned out evenly instead of shrinking to its last one.
+ */
 function tidyKeyframes(a: AnyAnimatable, fps: number, keep?: ID): void {
   const near = 0.5 / fps;
   const sorted = [...a.keyframes].sort((x, y) => x.time - y.time);
   const out: AnyKeyframe[] = [];
-  for (const k of sorted) {
+  /** Where the clash that the newest entry of `out` won began. */
+  let since = 0;
+  sorted.forEach((k, i) => {
     const last = out[out.length - 1];
-    if (last && k.time - last.time < near) {
-      if (last.id === keep) continue;
+    if (!last || k.time - last.time >= near) {
+      since = k.time;
+    } else {
+      const runsOn = k.time - since >= near && k.id !== keep && i < sorted.length - 1;
+      if (last.id === keep || runsOn) return;
       out.pop();
     }
     out.push(k);
-  }
-  if (out.length !== a.keyframes.length || out.some((k, i) => k.id !== a.keyframes[i]?.id)) a.keyframes = out;
+  });
+  if (out.length !== a.keyframes.length || out.some((k, n) => k.id !== a.keyframes[n]?.id)) a.keyframes = out;
 }
 
 function cleanSpeed(speed: Speed): Speed {
@@ -583,17 +593,14 @@ function uniqueName(comp: Composition, name: string): string {
   for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`)) return `${base} ${i}`;
 }
 
-/** Start for something new. An empty composition is one frame long, so the playhead can stand on frame 1 of nothing. */
-function validStart(p: Project, comp: Composition, time: number | undefined): number | undefined {
-  if (time === undefined || !Number.isFinite(time)) return undefined;
-  const start = Math.max(0, snapToFrame(time, p.fps));
-  return start < 1.5 / p.fps && Object.keys(comp.layers).length === 0 ? 0 : start;
+function validStart(p: Project, time: number | undefined): number | undefined {
+  return time === undefined || !Number.isFinite(time) ? undefined : Math.max(0, snapToFrame(time, p.fps));
 }
 
 export function addLayer(p: Project, compId: ID, created: Layer, opts: AddLayerOptions = {}): ID {
   const comp = compOf(p, compId);
   if (!comp) return '';
-  const start = validStart(p, comp, opts.start);
+  const start = validStart(p, opts.start);
   if (opts.duration !== undefined && opts.duration > 0) {
     const longest = isTimed(created) ? created.duration + spareLength(p, created).tail : Infinity;
     recut(created, 0, clamp(Math.max(1 / p.fps, snapToFrame(opts.duration, p.fps)), 0, longest));
@@ -645,7 +652,12 @@ export function createHelperLayer(p: Project, compId: ID, type: 'adjustment' | '
 // ───────────────────────────── Copies ─────────────────────────────
 
 /** Where copied layers come from: usually this project, for a paste the project as it was when copying. */
-type CopySource = { comps: Project['comps']; factor: number };
+type CopySource = {
+  comps: Project['comps'];
+  factor: number;
+  /** Assets of another project that this one knows under an id of its own. */
+  assetIds?: Record<ID, ID>;
+};
 
 /** Deep copy of a nested composition and everything nested in it. Returns the new composition's id. */
 function copyComp(p: Project, compId: ID, from: CopySource = { comps: p.comps, factor: 1 }): ID | null {
@@ -681,8 +693,11 @@ function copyComp(p: Project, compId: ID, from: CopySource = { comps: p.comps, f
 function copyLayers(p: Project, layers: Layer[], from?: CopySource): Map<ID, Layer> {
   const copies = new Map<ID, Layer>();
   for (const layer of layers) {
-    if ('assetId' in layer && !p.assets[layer.assetId]) continue;
     const copy = cloneLayer(layer);
+    if ('assetId' in copy) {
+      copy.assetId = from?.assetIds?.[copy.assetId] ?? copy.assetId;
+      if (!p.assets[copy.assetId]) continue;
+    }
     if (copy.type === 'group') {
       const compId = copyComp(p, copy.compId, from);
       if (!compId) continue;
@@ -738,24 +753,50 @@ export function duplicateLayers(p: Project, compId: ID, ids: ID[]): ID[] {
   return sources.flatMap((s) => copies.get(s.id)?.id ?? []);
 }
 
+/** The media that layers use, those inside groups included. `from` is the project they were copied from. */
+export function assetsOf(layers: Layer[], from: Project): MediaAsset[] {
+  const found = new Map<ID, MediaAsset>();
+  const visit = (list: Layer[], open: ID[]) => {
+    for (const layer of list) {
+      const asset = 'assetId' in layer ? from.assets[layer.assetId] : undefined;
+      if (asset) found.set(asset.id, asset);
+      if (layer.type === 'group' && !open.includes(layer.compId)) {
+        visit(Object.values(from.comps[layer.compId]?.layers ?? {}), [...open, layer.compId]);
+      }
+    }
+  };
+  visit(layers, []);
+  return [...found.values()];
+}
+
 /**
  * Pastes copies so that the earliest one starts at `at`. Clips taken from the
  * storyline go back into it; the others keep their arrangement on new tracks on
  * top.
  *
- * `source` is the project at the moment of copying. It supplies the contents of
- * groups that were deleted since (cut and paste), and its resolution tells how
- * much to scale layers copied before the canvas size changed.
+ * `source` is the project at the moment of copying, maybe another one. It
+ * supplies the contents of groups that were deleted since (cut and paste), and
+ * its resolution tells how much to scale layers copied from a canvas of another
+ * size. Layers whose media isn't in this project are left out: add what
+ * `assetsOf` lists first. `assetIds` renames those that are here under another id.
  */
-export function pasteLayers(p: Project, compId: ID, layers: Layer[], at: number, source?: Project | null): ID[] {
+export function pasteLayers(
+  p: Project,
+  compId: ID,
+  layers: Layer[],
+  at: number,
+  source?: Project | null,
+  assetIds?: Record<ID, ID>,
+): ID[] {
   const comp = compOf(p, compId);
   if (!comp || layers.length === 0) return [];
-  const time = validStart(p, comp, at) ?? 0;
+  const time = validStart(p, at) ?? 0;
   const root = p.comps[p.rootCompId];
   const oldRoot = source?.comps[source.rootCompId];
   const copies = copyLayers(p, layers, {
     comps: source?.comps ?? p.comps,
     factor: root && oldRoot ? shortSide(root) / shortSide(oldRoot) : 1,
+    assetIds,
   });
   const sources = layers.filter((l) => copies.has(l.id)).sort((a, b) => a.start - b.start);
   const first = sources[0];
@@ -763,16 +804,29 @@ export function pasteLayers(p: Project, compId: ID, layers: Layer[], at: number,
   const primary = primaryTrack(comp);
   const lanes = new Map<ID, ID>();
   const inserted: Layer[] = [];
-  for (const source of sources) {
+  // New tracks go on top one after the other, so what was behind comes first. Layers that lie in no
+  // composition were made for this and are listed from back to front.
+  const homes = Object.values(source?.comps ?? p.comps);
+  const homeOf = (l: Layer) => homes.find((c) => c.layers[l.id]);
+  const depth = (l: Layer) => {
+    const home = homeOf(l);
+    return home ? trackIndex(home, l.trackId) : layers.indexOf(l);
+  };
+  // Asked of its own project: the storyline of another one has another id.
+  const inStoryline = (l: Layer) =>
+    l.trackId === primary?.id || homeOf(l)?.tracks.find((t) => t.id === l.trackId)?.kind === 'primary';
+  for (const source of [...sources].sort((a, b) => depth(a) - depth(b))) {
     const copy = copies.get(source.id) as Layer;
     copy.start = time + (source.start - first.start);
     copy.locked = false;
+    // Two keyframes of a 60 fps project can fall on one frame here.
+    forEachAnimatable(copy, (a) => tidyKeyframes(a, p.fps));
     if (copy.parentId && !comp.layers[copy.parentId] && ![...copies.values()].some((c) => c.id === copy.parentId)) {
       copy.parentId = null;
     }
     comp.layers[copy.id] = copy;
     const placed = comp.layers[copy.id] as Layer;
-    if (primary && source.trackId === primary.id && fitsStoryline(placed)) {
+    if (primary && inStoryline(source) && fitsStoryline(placed)) {
       placed.trackId = '';
       inserted.push(placed);
       continue;
@@ -786,6 +840,7 @@ export function pasteLayers(p: Project, compId: ID, layers: Layer[], at: number,
     }
     placed.trackId = trackId;
   }
+  inserted.sort((a, b) => a.start - b.start);
   if (primary && inserted.length > 0 && p.magnetic) {
     withStoryline(p, comp, [...copies.values()].map((c) => c.id), () => {
       const clips = layersOnTrack(comp, primary.id);
@@ -1379,6 +1434,9 @@ export function replaceMedia(p: Project, compId: ID, id: ID, assetId: ID): void 
   const asset = p.assets[assetId];
   if (!comp || !layer || !asset || !('assetId' in layer)) return;
   if (layer.type === 'audio' ? asset.kind === 'image' || !asset.hasAudio : asset.kind === 'audio') return;
+  // Named after its file, also as "Beach 2"; a name the user chose stays.
+  const file = p.assets[layer.assetId]?.name;
+  const named = file !== undefined && layer.name.startsWith(file) && /^( \d+)?$/.test(layer.name.slice(file.length));
 
   resized(p, comp, id, (old) => {
     if (old.type === 'image' && asset.kind === 'image') {
@@ -1411,6 +1469,8 @@ export function replaceMedia(p: Project, compId: ID, id: ID, assetId: ID): void 
       setMarkers(old, [...old.markers], p.fps);
     }
   });
+  const replaced = comp.layers[id];
+  if (named && replaced) replaced.name = asset.name;
   finish(p, comp);
 }
 
@@ -1489,6 +1549,18 @@ const TOGETHER: TransformKey[][] = [
   ['skewX', 'skewY'],
   ['anchorX', 'anchorY'],
 ];
+/** The same for a mask, whose handles on the canvas write these two at a time. */
+const MASK_TOGETHER = [
+  ['x', 'y'],
+  ['width', 'height'],
+];
+/** The other properties of the control that `path` belongs to. */
+function partnersOf(path: PropertyPath): PropertyPath[] {
+  const cut = path.lastIndexOf('.') + 1;
+  const owner = path.slice(0, cut);
+  const groups: string[][] = owner === 'transform.' ? TOGETHER : owner.startsWith('masks.') ? MASK_TOGETHER : [];
+  return (groups.find((keys) => keys.includes(path.slice(cut))) ?? []).map((key) => owner + key).filter((other) => other !== path);
+}
 const PIVOT_MOVE = /^transform\.(anchor[XY]|[xyz])$/;
 
 /** Adds a keyframe that changes nothing: it holds the value that is there and divides the curve around it. */
@@ -1562,10 +1634,9 @@ export function setProperties(
     const segment = a.keyframes[segmentIndexAt(a, t)];
     a.keyframes.push(newKeyframe(t, value, segment ? cloneJson(segment.easing) : { type: 'linear' }));
     tidyKeyframes(a, p.fps);
-    for (const key of TOGETHER.find((keys) => keys.some((k) => `transform.${k}` === path)) ?? []) {
-      const partner = layer.transform[key];
-      if (`transform.${key}` in values || partner.keyframes.length === 0) continue;
-      holdKeyframe(p, partner, t);
+    for (const other of partnersOf(path)) {
+      const partner = getAnimatable(layer, other);
+      if (partner && !(other in values) && partner.keyframes.length > 0) holdKeyframe(p, partner, t);
     }
   }
 }
@@ -1930,6 +2001,22 @@ export function addEffect(p: Project, compId: ID, id: ID, type: EffectType, pres
   scaleEffect(effect, canvasFactor(p));
   layer.effects.push(effect);
   return effect.id;
+}
+
+/**
+ * Puts effects onto a layer as one edit: in the place of the ones in `replace`,
+ * or after those it has. Values in px are meant for 1080p. Returns the new ids.
+ */
+export function applyEffects(p: Project, compId: ID, id: ID, steps: readonly EffectStep[], replace: readonly ID[] = []): ID[] {
+  const layer = editable(compOf(p, compId), id);
+  if (!layer || !canBeDressed(layer)) return [];
+  const made = steps.map(effectFrom);
+  for (const effect of made) scaleEffect(effect, canvasFactor(p));
+  const at = layer.effects.findIndex((e) => replace.includes(e.id));
+  const kept = layer.effects.filter((e) => !replace.includes(e.id));
+  kept.splice(at < 0 ? kept.length : at, 0, ...made);
+  layer.effects = kept;
+  return made.map((e) => e.id);
 }
 
 export function updateEffect(

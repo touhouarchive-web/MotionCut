@@ -249,3 +249,65 @@ export function sampleCurves(c: Curves, localTime: number): CurveValues {
   }
   return sampleMoving(c, localTime);
 }
+
+/**
+ * Settings that say how fast something goes. Effects place things at time × speed,
+ * so a speed that changes has to reach them as its AVERAGE since the layer began:
+ * then time × speed is the way covered so far. With the value of the moment, every
+ * change of speed would throw the whole movement forward or back.
+ * -1: the setting is the time one round takes ('every 2 s'), so its inverse is averaged.
+ */
+export const RATES: Record<string, 1 | -1> = { speed: 1, speedX: 1, speedY: 1, rate: 1, rateX: 1, rateY: 1, bpm: 1, blink: 1, redraw: 1, every: -1 };
+
+/** A speed with keyframes. */
+export type Travel = {
+  key: string;
+  source: Animatable<number>;
+  inverse: boolean;
+  /** Way covered from the first keyframe to each keyframe. */
+  marks: number[];
+};
+
+function paceAt(source: Animatable<number>, inverse: boolean, t: number): number {
+  'worklet';
+  const v = sampleNumber(source, t);
+  return inverse ? 1 / Math.max(0.01, v) : v;
+}
+
+/** Way covered between two moments of one segment (Simpson's rule; exact for straight changes). */
+function wayBetween(source: Animatable<number>, inverse: boolean, from: number, to: number): number {
+  'worklet';
+  const n = 24;
+  const h = (to - from) / n;
+  if (!(h > 0)) return 0;
+  // Just inside the end: a keyframe that jumps belongs to the next segment.
+  let sum = paceAt(source, inverse, from) + paceAt(source, inverse, to - h * 1e-6);
+  for (let i = 1; i < n; i++) sum += paceAt(source, inverse, from + i * h) * (i % 2 === 1 ? 4 : 2);
+  return (sum * h) / 3;
+}
+
+export function makeTravel(key: string, source: Animatable<number>, inverse: boolean): Travel {
+  'worklet';
+  const marks = [0];
+  const kfs = source.keyframes;
+  for (let i = 1; i < kfs.length; i++) marks.push(marks[i - 1]! + wayBetween(source, inverse, kfs[i - 1]!.time, kfs[i]!.time));
+  return { key, source, inverse, marks };
+}
+
+/** Way covered from the first keyframe to `t`; negative before it. */
+function wayTo(travel: Travel, t: number): number {
+  'worklet';
+  const { source, inverse, marks } = travel;
+  const kfs = source.keyframes;
+  const i = keyframeIndexAt(kfs, t);
+  if (i < 0) return (t - kfs[0]!.time) * paceAt(source, inverse, kfs[0]!.time);
+  if (i >= kfs.length - 1) return marks[i]! + (t - kfs[i]!.time) * paceAt(source, inverse, kfs[i]!.time);
+  return marks[i]! + wayBetween(source, inverse, kfs[i]!.time, t);
+}
+
+/** The speed that covers in `t` seconds what the changing one has covered since the layer began. */
+export function averageUntil(travel: Travel, t: number): number {
+  'worklet';
+  const mean = t > 1e-4 ? (wayTo(travel, t) - wayTo(travel, 0)) / t : paceAt(travel.source, travel.inverse, 0);
+  return travel.inverse ? 1 / Math.max(1e-6, mean) : mean;
+}

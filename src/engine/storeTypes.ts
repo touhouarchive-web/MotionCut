@@ -2,6 +2,7 @@
  * Public API of the headless engine stores. Layouts, canvas and media code
  * depend on these interfaces only.
  */
+import type { EffectStep } from './effects/looks';
 import type {
   AspectRatioId,
   BlendMode,
@@ -71,7 +72,11 @@ export type ProjectActions = {
   // Layer list
   removeLayers: (ids: ID[], opts?: { ripple?: boolean }) => void;
   duplicateLayers: (ids: ID[]) => ID[];
-  pasteLayers: (layers: Layer[], at: number) => ID[];
+  /**
+   * Layers whose media isn't in this project are left out; `pasteClipboard` in '@/media/paste' brings it along.
+   * `assetIds`: ids of the source project's assets that this project has under another id.
+   */
+  pasteLayers: (layers: Layer[], at: number, assetIds?: Record<ID, ID>) => ID[];
   /** Shallow patch of non-animatable fields (name, visible, locked, fit, muted, reversed...). */
   updateLayer: <T extends Layer = Layer>(id: ID, patch: Partial<T>) => void;
   updateTextStyle: (id: ID, patch: Partial<TextStyle>) => void;
@@ -138,6 +143,8 @@ export type ProjectActions = {
   updateEffect: (id: ID, effectId: ID, patch: Partial<{ enabled: boolean; preset: string | null }>) => void;
   removeEffect: (id: ID, effectId: ID) => void;
   moveEffect: (id: ID, effectId: ID, toIndex: number) => void;
+  /** Adds several effects with their settings as one undo step, in the place of those in `replace`. Returns their ids. */
+  applyEffects: (id: ID, steps: readonly EffectStep[], replace?: readonly ID[]) => ID[];
 
   /**
    * Copies parts of `from` (a layer, or one saved as a preset) onto layers, with
@@ -180,6 +187,8 @@ export type HistoryStore = {
   canRedo: boolean;
   undo: () => void;
   redo: () => void;
+  /** Makes one step of everything since the project was `before` (an object the store has held). */
+  join: (before: Project) => void;
   clear: () => void;
 };
 
@@ -202,6 +211,8 @@ export type EditorStore = {
   easingClipboard: Easing | null;
   /** Freehand / pen drawing state for the canvas. */
   drawMode: null | 'freehand' | 'pen' | 'editPath' | 'maskPath';
+  /** Points placed with the pen so far, for the canvas of the other layout. Gone when `drawMode` changes. */
+  unfinishedPath: { maskLayerId: ID | null; maskId: ID | null; path: VectorPath } | null;
 
   select: (id: ID | null, additive?: boolean) => void;
   selectMany: (ids: ID[]) => void;
@@ -210,6 +221,7 @@ export type EditorStore = {
   setPxPerSecond: (v: number) => void;
   toggle: (key: 'snapping' | 'showGrid' | 'showSafeMargins' | 'fullscreen') => void;
   setDrawMode: (mode: EditorStore['drawMode']) => void;
+  keepUnfinishedPath: (drawing: EditorStore['unfinishedPath']) => void;
   copyLayers: (layers: Layer[]) => void;
   copyEasing: (easing: Easing) => void;
   resetForProject: () => void;

@@ -10,6 +10,8 @@ export type MenuItem = {
   /** Small second line. */
   hint?: string;
   icon: string;
+  /** Of the icon alone. */
+  iconColor?: string;
   disabled?: boolean;
   /** Tick on the right, for switches. */
   checked?: boolean;
@@ -63,7 +65,8 @@ export const Popover = memo(function Popover({ visible, onClose, items, side, in
           inset === 0 && (side === 'right' ? styles.dockRight : styles.dockLeft),
         ]}
       >
-        <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
+        {/* Each list starts at its top. */}
+        <ScrollView key={openId} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
           {parent ? (
             <Row item={{ id: 'back', label: parent.label, icon: 'lucide:chevron-left' }} onPress={() => setOpenId(null)} dim />
           ) : null}
@@ -102,7 +105,7 @@ function Row({ item, onPress, tint, dim = false }: { item: MenuItem; onPress: ()
       accessibilityState={{ disabled: item.disabled, checked: item.checked }}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
-      <Icon name={item.icon} size={22} color={color} />
+      <Icon name={item.icon} size={22} color={item.iconColor ?? color} />
       <View style={styles.text}>
         <Txt size="md" color={color} numberOfLines={1}>
           {item.label}

@@ -1,14 +1,13 @@
 import { memo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { hasKeyframeAt } from '@/engine/propertyPath';
 import type { Easing, Layer } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { usePlayback } from '@/media/PlaybackProvider';
 import { EasingThumb, haptics, Icon, toast, usePlayheadValue, useSegmentEasing, useTheme } from '@/ui';
 
 import { isLocked } from '../common/actions';
-import { goToSegment, visibleSegments } from '../common/keyframes';
+import { goToSegment, keyedAt, pathsToKey, visibleSegments } from '../common/keyframes';
 import { useFps } from '../common/project';
 import { RAIL_WIDTH } from '../screen';
 import { type RailTarget, useAlightUi } from '../state/alightUi';
@@ -90,7 +89,7 @@ function KeyframePlace({ layer, rail }: { layer: Layer; rail: RailTarget | null 
   const paths = rail?.paths ?? [];
   const state = usePlayheadValue((t) => {
     if (paths.length === 0) return 'off';
-    if (hasKeyframeAt(layer, paths, t, fps)) return 'on';
+    if (keyedAt(layer, paths, t, fps).length > 0) return 'on';
     const local = t - layer.start;
     return local < -0.5 / fps || local > layer.duration + 0.5 / fps ? 'outside' : 'free';
   }, 12);
@@ -101,7 +100,8 @@ function KeyframePlace({ layer, rail }: { layer: Layer; rail: RailTarget | null 
     else if (state === 'outside') toast('Move the playhead onto the layer to add a keyframe');
     else {
       haptics.impact();
-      useProjectStore.getState().toggleKeyframe(layer.id, paths, getTime());
+      const here = keyedAt(layer, paths, getTime(), fps);
+      useProjectStore.getState().toggleKeyframe(layer.id, here.length > 0 ? here : pathsToKey(layer, paths), getTime());
     }
   };
   return (

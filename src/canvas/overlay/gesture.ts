@@ -431,8 +431,10 @@ export function runPathCommand(c: Ctx, command: PathCommand): void {
   const draft = c.m.draft.value;
   if (draft !== null && !draft.sent) {
     const path = change(draft.path);
-    c.m.draft.value = { ...draft, path };
+    const changed = { ...draft, path };
+    c.m.draft.value = changed;
     c.m.node.value = Math.min(index, path.nodes.length - 1);
+    scheduleOnRN(c.js.keepPath, changed);
     return;
   }
   const info = selectedInfo(c, f);
@@ -449,14 +451,14 @@ export type PathStatus = { selected: number; count: number; smooth: boolean };
 export function pathStatus(c: Ctx): PathStatus {
   'worklet';
   const none: PathStatus = { selected: -1, count: 0, smooth: false };
-  const f = currentFrame(c.m);
-  if (f === null) return none;
   const draft = c.m.draft.value;
   let path: VectorPath | null = null;
   if (draft !== null && !draft.sent && draft.tool === 'pen') {
+    // Also before the canvas has a size: a path from the other layout is there first.
     path = draft.path;
   } else {
-    const info = selectedInfo(c, f);
+    const f = currentFrame(c.m);
+    const info = f === null ? null : selectedInfo(c, f);
     if (info !== null) path = editablePath(c.m, info)?.path ?? null;
   }
   if (path === null) return none;

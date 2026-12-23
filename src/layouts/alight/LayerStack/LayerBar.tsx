@@ -19,7 +19,7 @@ import {
 } from '@/ui/timeline';
 
 import { trimFree } from '../common/actions';
-import { isPrimary, layerTitle } from '../common/layerInfo';
+import { isPrimary, layerTitle, tagBarColor } from '../common/layerInfo';
 import { getComp, getLayer, getProject, getTrackOf } from '../common/project';
 import { ROW_HEIGHT } from '../screen';
 import { useAlightUi } from '../state/alightUi';
@@ -70,6 +70,7 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
         layer={layer}
         height={BAR_HEIGHT}
         top={BAR_TOP}
+        color={tagBarColor(layer)}
         selected={selected}
         selectedColor={picking ? theme.accent : undefined}
         highlightSegment={segment}

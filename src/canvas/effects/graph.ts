@@ -5,42 +5,17 @@
  * Sizes in a graph are raster px (layer px times `k`, the raster scale), so the
  * same project gives the same picture at preview and export resolution.
  */
-import type { BlendMode as SkBlendMode, SkColor, SkPicture } from '@shopify/react-native-skia';
 import type { ResolvedEffect } from '@/engine/types';
 import { gradeUniforms } from '../colorMatrix';
 import { hexColor, parseColor } from '../shaders/runtime';
 import { SHADERS } from '../shaders/sksl';
-import type { ShaderKey } from '../shaders/sksl';
+import { bounded, farthest, num, POINTWISE, roomy, shaderNode, str } from './nodes';
+import type { FilterInput, FilterNode } from './nodes';
+import { buildPackEffect, PACK_JUMPS } from './packs';
 import type { Box } from './space';
 
-/** An input of null is the layer's own picture. */
-export type FilterInput = FilterNode | null;
-/** `built` holds the native filter while a graph is turned into one, so a node used twice is evaluated once. */
-export type FilterNode = { built?: unknown } & (
-  | {
-      op: 'shader';
-      /** Steps compiled into one program, first to last. Their uniforms follow each other. */
-      keys: ShaderKey[];
-      uniforms: number[];
-      reach: number;
-      inputs: FilterInput[];
-      /**
-       * Nothing visible lies outside. Skia can't know that of a shader, and would
-       * run it (and the blur that follows) over a much larger, empty area.
-       */
-      bounds: Box | null;
-    }
-  | {
-      op: 'blur';
-      sigma: number;
-      /** Edge of an opaque picture, which is repeated outwards; null for one with transparency around it. */
-      rect: Box | null;
-      input: FilterInput;
-    }
-  | { op: 'shadow'; dx: number; dy: number; sigma: number; color: SkColor; input: FilterInput }
-  | { op: 'blend'; mode: SkBlendMode; back: FilterInput; front: FilterInput }
-  | { op: 'picture'; picture: SkPicture; box: Box }
-);
+export { shaderNode } from './nodes';
+export type { FilterInput, FilterNode } from './nodes';
 
 export type EffectGraph = {
   node: FilterInput;
@@ -72,91 +47,42 @@ export type EffectContext = {
   time: number;
 };
 
-const POINTWISE: Partial<Record<ShaderKey, true>> = {
-  vignette: true,
-  chromaKey: true,
-  colorAdjust: true,
-  grade: true,
-  grain: true,
-  tint: true,
-};
-
-type ShaderStep = Extract<FilterNode, { op: 'shader' }>;
-
-/** Longest chain of steps in one program. */
-const MAX_CHAIN = 6;
-
-export function shaderNode(key: ShaderKey, uniforms: number[], reach: number, inputs: FilterInput[]): ShaderStep {
-  'worklet';
-  const input = inputs.length === 1 ? inputs[0]! : null;
-  if (input && POINTWISE[key] && input.op === 'shader' && input.keys.length < MAX_CHAIN) {
-    // Reads its own pixel only: one more step in the program before it, instead of one more pass.
-    return {
-      op: 'shader',
-      keys: input.keys.concat(key),
-      uniforms: input.uniforms.concat(uniforms),
-      reach: input.reach,
-      inputs: input.inputs,
-      bounds: null,
-    };
-  }
-  return { op: 'shader', keys: [key], uniforms, reach, inputs, bounds: null };
-}
-
-/** `box` grown by `by`, with some room, so that a layer moving by less than a pixel keeps its filter. */
-function roomy(box: Box, by: number): Box {
-  'worklet';
-  return [
-    Math.floor((box[0] - by) / 8) * 8, Math.floor((box[1] - by) / 8) * 8,
-    Math.ceil((box[2] + by) / 8) * 8, Math.ceil((box[3] + by) / 8) * 8,
-  ];
-}
-
-/** The same node, telling Skia where its picture ends. */
-function bounded(node: FilterInput, bounds: Box): FilterInput {
-  'worklet';
-  if (node && node.op === 'shader') node.bounds = bounds;
-  return node;
-}
-
-/** Do two graphs give the same picture? */
-export function sameGraph(a: FilterInput, b: FilterInput): boolean {
+/**
+ * `known` holds pairs found to be the same, one after the other. Steps share their inputs, so without it
+ * every effect with two or three inputs would double or triple the work of all the effects before it.
+ */
+function sameNodes(a: FilterInput, b: FilterInput, known: FilterNode[]): boolean {
   'worklet';
   if (a === b) return true;
   if (!a || !b || a.op !== b.op) return false;
+  // Shared inputs were seen a moment ago: look from the end.
+  for (let i = known.length - 2; i >= 0; i -= 2) if (known[i] === a && known[i + 1] === b) return true;
   if (a.op === 'shader' && b.op === 'shader') {
     if (a.reach !== b.reach || a.keys.length !== b.keys.length || a.inputs.length !== b.inputs.length) return false;
     if (a.uniforms.length !== b.uniforms.length || (a.bounds === null) !== (b.bounds === null)) return false;
     for (let i = 0; i < a.uniforms.length; i++) if (a.uniforms[i] !== b.uniforms[i]) return false;
     for (let i = 0; i < a.keys.length; i++) if (a.keys[i] !== b.keys[i]) return false;
     if (a.bounds && b.bounds) for (let i = 0; i < 4; i++) if (a.bounds[i] !== b.bounds[i]) return false;
-    for (let i = 0; i < a.inputs.length; i++) if (!sameGraph(a.inputs[i]!, b.inputs[i]!)) return false;
-    return true;
-  }
-  if (a.op === 'blur' && b.op === 'blur') {
+    for (let i = 0; i < a.inputs.length; i++) if (!sameNodes(a.inputs[i]!, b.inputs[i]!, known)) return false;
+  } else if (a.op === 'blur' && b.op === 'blur') {
     if (a.sigma !== b.sigma || (a.rect === null) !== (b.rect === null)) return false;
     if (a.rect && b.rect) for (let i = 0; i < 4; i++) if (a.rect[i] !== b.rect[i]) return false;
-    return sameGraph(a.input, b.input);
-  }
-  if (a.op === 'shadow' && b.op === 'shadow') {
+    if (!sameNodes(a.input, b.input, known)) return false;
+  } else if (a.op === 'shadow' && b.op === 'shadow') {
     if (a.dx !== b.dx || a.dy !== b.dy || a.sigma !== b.sigma) return false;
     for (let i = 0; i < 4; i++) if (a.color[i] !== b.color[i]) return false;
-    return sameGraph(a.input, b.input);
-  }
-  if (a.op === 'blend' && b.op === 'blend') return a.mode === b.mode && sameGraph(a.back, b.back) && sameGraph(a.front, b.front);
-  return a.op === 'picture' && b.op === 'picture' && a.picture === b.picture;
+    if (!sameNodes(a.input, b.input, known)) return false;
+  } else if (a.op === 'blend' && b.op === 'blend') {
+    if (a.mode !== b.mode || !sameNodes(a.back, b.back, known) || !sameNodes(a.front, b.front, known)) return false;
+  } else if (!(a.op === 'picture' && b.op === 'picture' && a.picture === b.picture)) return false;
+  known.push(a, b);
+  return true;
 }
 
-function num(params: ResolvedEffect['params'], key: string, fallback: number): number {
+/** Do two graphs give the same picture? */
+export function sameGraph(a: FilterInput, b: FilterInput): boolean {
   'worklet';
-  const v = params[key];
-  return typeof v === 'number' && v === v ? v : fallback;
-}
-
-function str(params: ResolvedEffect['params'], key: string, fallback: string): string {
-  'worklet';
-  const v = params[key];
-  return typeof v === 'string' ? v : fallback;
+  return sameNodes(a, b, []);
 }
 
 /**
@@ -178,13 +104,7 @@ export function growSteps(width: number): number[] {
   return steps;
 }
 
-/** Corner of `box` farthest from a point. */
-function farthest(box: Box, x: number, y: number): number {
-  'worklet';
-  const dx = Math.max(Math.abs(box[0] - x), Math.abs(box[2] - x));
-  const dy = Math.max(Math.abs(box[1] - y), Math.abs(box[3] - y));
-  return Math.sqrt(dx * dx + dy * dy);
-}
+const NO_EDGE: Box = [0, 0, 0, 0];
 
 export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): EffectGraph {
   'worklet';
@@ -432,6 +352,21 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
         // Tiles repeat the content rectangle only; what stuck out before is cut off.
         spread = 0;
         break;
+      }
+      default: {
+        const step = buildPackEffect(effect, {
+          k, time, input: node, box, w, h, cx, cy, edge: opaque ? box : NO_EDGE, opaque, spread,
+        });
+        if (!step || step.node === node) break;
+        next = step.node;
+        if (step.grow && (!opaque || step.loose)) spread += step.grow;
+        if (step.loose) opaque = false;
+        if (step.holes) {
+          full = false;
+          opaque = false;
+        }
+        if (step.passes) passes = true;
+        if (PACK_JUMPS[effect.type]) jumps = true;
       }
     }
 

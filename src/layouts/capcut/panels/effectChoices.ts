@@ -1,17 +1,23 @@
-import { EFFECT_LIST, type EffectDefinition } from '@/engine/effectRegistry';
-import type { EffectType } from '@/engine/types';
+import { EFFECTS } from '@/engine/effectRegistry';
 
-/** These have tools of their own in the dock. */
-const OWN_TOOL: ReadonlySet<EffectType> = new Set<EffectType>(['filter', 'colorAdjust', 'chromaKey', 'directionalBlur']);
+import { EFFECT_ITEMS, FILTER_ITEMS, LOOK_ITEMS, type MenuItem } from '../../effects/catalog';
 
-/**
- * What the effects panel offers. On "everything below" (an adjustment layer)
- * the edge effects are left out: they need the outline of one layer. Motion
- * blur is a dock tool only for single clips, so there it appears here.
- */
-export function effectChoices(wholePicture: boolean): EffectDefinition[] {
-  return EFFECT_LIST.filter((e) => {
-    if (wholePicture) return e.category !== 'edge' && e.category !== 'key' && e.category !== 'color';
-    return !OWN_TOOL.has(e.type);
-  });
-}
+/** These need the outline of one layer. "Everything below" (an adjustment layer) has none. */
+const needsLayer = (item: MenuItem) =>
+  item.steps.some(({ type }) => EFFECTS[type].category === 'edge' || EFFECTS[type].category === 'key');
+
+type Choices = { effects: MenuItem[]; looks: MenuItem[]; filters: MenuItem[] };
+/** What the panel is for: a title or shape, a photo or video, or the whole picture. */
+export type Target = 'cutout' | 'media' | 'picture';
+const CHOICES: Record<Target, Choices> = {
+  cutout: { effects: EFFECT_ITEMS, looks: LOOK_ITEMS, filters: FILTER_ITEMS },
+  // Looks for titles fill the letters, and would cover a photo.
+  media: { effects: EFFECT_ITEMS, looks: LOOK_ITEMS.filter((item) => item.group !== 'text'), filters: FILTER_ITEMS },
+  picture: {
+    effects: EFFECT_ITEMS.filter((item) => !needsLayer(item)),
+    looks: LOOK_ITEMS.filter((item) => item.group !== 'text' && !needsLayer(item)),
+    filters: FILTER_ITEMS,
+  },
+};
+
+export const effectChoices = (target: Target): Choices => CHOICES[target];

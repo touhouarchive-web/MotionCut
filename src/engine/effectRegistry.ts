@@ -1,79 +1,96 @@
 /**
  * Every effect, its parameters, ranges and defaults. The store builds effects
  * from this table, the property panels render from it, and the shaders read
- * the same keys. Add an effect here first.
+ * the same keys. The first ones are listed here; the packs are in ./effects.
  */
-import type { EffectType } from './types';
+import { PACK_EFFECTS, type PackEffectType } from './effects';
+import { angle, color, num } from './effects/define';
+import type { EffectCategory, EffectDefinition, EffectParam, PackEffect } from './effects/define';
+import type { CoreEffectType, EffectType } from './types';
 
-export type NumberParam = {
-  kind: 'number' | 'angle';
-  key: string;
-  label: string;
-  min: number;
-  max: number;
-  default: number;
-  step: number;
-  /** Shown after the value. */
-  unit: '' | 'px' | '%' | '°';
-};
-export type ColorParam = { kind: 'color'; key: string; label: string; default: string };
-export type EffectParam = NumberParam | ColorParam;
+export type { ColorParam, EffectCategory, EffectDefinition, EffectParam, EffectSample, NumberParam } from './effects/define';
 
-export type EffectCategory = 'blur' | 'color' | 'stylize' | 'edge' | 'key' | 'distort';
-
-export type EffectDefinition = {
-  type: EffectType;
-  label: string;
-  category: EffectCategory;
-  /** MaterialCommunityIcons name. */
-  icon: string;
-  params: EffectParam[];
-  /** Options for `Effect.preset`, if it has any. */
-  presets: { id: string; label: string }[] | null;
-};
-
-const num = (
-  key: string,
-  label: string,
-  min: number,
-  max: number,
-  def: number,
-  unit: NumberParam['unit'] = '',
-  step = 1,
-): NumberParam => ({ kind: 'number', key, label, min, max, default: def, step, unit });
-const angle = (key: string, label: string, def: number): NumberParam => ({
-  kind: 'angle',
-  key,
-  label,
-  min: -360,
-  max: 360,
-  default: def,
-  step: 1,
-  unit: '°',
-});
-const color = (key: string, label: string, def: string): ColorParam => ({
-  kind: 'color',
-  key,
-  label,
-  default: def,
-});
-
-export const FILTER_PRESETS: { id: string; label: string }[] = [
-  { id: 'none', label: 'None' },
-  { id: 'vivid', label: 'Vivid' },
-  { id: 'warmFilm', label: 'Warm film' },
-  { id: 'coolFilm', label: 'Cool film' },
-  { id: 'tealOrange', label: 'Teal & orange' },
-  { id: 'noir', label: 'Noir' },
-  { id: 'silver', label: 'Silver' },
-  { id: 'sepia', label: 'Sepia' },
-  { id: 'faded', label: 'Faded' },
-  { id: 'dream', label: 'Dream' },
-  { id: 'night', label: 'Night' },
-  { id: 'cyber', label: 'Cyber' },
+export type FilterGroup = 'cinema' | 'film' | 'portrait' | 'nature' | 'food' | 'night' | 'retro' | 'mono' | 'pop';
+export const FILTER_PRESETS: { id: string; label: string; group: FilterGroup | null }[] = [
+  { id: 'none', label: 'None', group: null },
+  { id: 'tealOrange', label: 'Teal & orange', group: 'cinema' },
+  { id: 'bigScreen', label: 'Big screen', group: 'cinema' },
+  { id: 'lowTide', label: 'Low tide', group: 'cinema' },
+  { id: 'lastLight', label: 'Last light', group: 'cinema' },
+  { id: 'basement', label: 'Basement', group: 'cinema' },
+  { id: 'lowKey', label: 'Low key', group: 'cinema' },
+  { id: 'desertRoad', label: 'Desert road', group: 'cinema' },
+  { id: 'bareMetal', label: 'Bare metal', group: 'cinema' },
+  { id: 'redCurtain', label: 'Red curtain', group: 'cinema' },
+  { id: 'warmFilm', label: 'Warm film', group: 'film' },
+  { id: 'coolFilm', label: 'Cool film', group: 'film' },
+  { id: 'chalk', label: 'Chalk', group: 'film' },
+  { id: 'slideShow', label: 'Slide show', group: 'film' },
+  { id: 'expired', label: 'Expired', group: 'film' },
+  { id: 'crossWash', label: 'Cross wash', group: 'film' },
+  { id: 'matinee', label: 'Matinee', group: 'film' },
+  { id: 'fieldNotes', label: 'Field notes', group: 'film' },
+  { id: 'dream', label: 'Dream', group: 'portrait' },
+  { id: 'softSkin', label: 'Soft skin', group: 'portrait' },
+  { id: 'peach', label: 'Peach', group: 'portrait' },
+  { id: 'porcelain', label: 'Porcelain', group: 'portrait' },
+  { id: 'bronze', label: 'Bronze', group: 'portrait' },
+  { id: 'rosewood', label: 'Rosewood', group: 'portrait' },
+  { id: 'linen', label: 'Linen', group: 'portrait' },
+  { id: 'studio', label: 'Studio', group: 'portrait' },
+  { id: 'vivid', label: 'Vivid', group: 'nature' },
+  { id: 'animeSky', label: 'Anime sky', group: 'nature' },
+  { id: 'sakura', label: 'Sakura', group: 'nature' },
+  { id: 'moss', label: 'Moss', group: 'nature' },
+  { id: 'fallenLeaves', label: 'Fallen leaves', group: 'nature' },
+  { id: 'goldenHour', label: 'Golden hour', group: 'nature' },
+  { id: 'lagoon', label: 'Lagoon', group: 'nature' },
+  { id: 'alpine', label: 'Alpine', group: 'nature' },
+  { id: 'nordic', label: 'Nordic', group: 'nature' },
+  { id: 'fresh', label: 'Fresh', group: 'food' },
+  { id: 'bakery', label: 'Bakery', group: 'food' },
+  { id: 'coffeeTable', label: 'Coffee table', group: 'food' },
+  { id: 'citrus', label: 'Citrus', group: 'food' },
+  { id: 'berry', label: 'Berry', group: 'food' },
+  { id: 'darkPlate', label: 'Dark plate', group: 'food' },
+  { id: 'matcha', label: 'Matcha', group: 'food' },
+  { id: 'night', label: 'Night', group: 'night' },
+  { id: 'cyber', label: 'Cyber', group: 'night' },
+  { id: 'neonCity', label: 'Neon city', group: 'night' },
+  { id: 'nightBus', label: 'Night bus', group: 'night' },
+  { id: 'streetLamp', label: 'Street lamp', group: 'night' },
+  { id: 'moonlit', label: 'Moonlit', group: 'night' },
+  { id: 'ultraviolet', label: 'Ultraviolet', group: 'night' },
+  { id: 'sepia', label: 'Sepia', group: 'retro' },
+  { id: 'faded', label: 'Faded', group: 'retro' },
+  { id: 'dusty70s', label: 'Dusty 70s', group: 'retro' },
+  { id: 'flash90s', label: '90s flash', group: 'retro' },
+  { id: 'camcorder', label: 'Camcorder', group: 'retro' },
+  { id: 'postcard', label: 'Postcard', group: 'retro' },
+  { id: 'instant', label: 'Instant', group: 'retro' },
+  { id: 'mixtape', label: 'Mixtape', group: 'retro' },
+  { id: 'dialUp', label: 'Dial-up', group: 'retro' },
+  { id: 'noir', label: 'Noir', group: 'mono' },
+  { id: 'silver', label: 'Silver', group: 'mono' },
+  { id: 'blackWhite', label: 'Black & white', group: 'mono' },
+  { id: 'thunderhead', label: 'Thunderhead', group: 'mono' },
+  { id: 'whiteRoom', label: 'White room', group: 'mono' },
+  { id: 'charcoal', label: 'Charcoal', group: 'mono' },
+  { id: 'oldReel', label: 'Old reel', group: 'mono' },
+  { id: 'paperMoon', label: 'Paper moon', group: 'mono' },
+  { id: 'walnut', label: 'Walnut', group: 'mono' },
+  { id: 'cyanotype', label: 'Cyanotype', group: 'mono' },
+  { id: 'plumInk', label: 'Plum ink', group: 'mono' },
+  { id: 'daily', label: 'Daily', group: 'pop' },
+  { id: 'sorbet', label: 'Sorbet', group: 'pop' },
+  { id: 'bubblegum', label: 'Bubblegum', group: 'pop' },
+  { id: 'lemonade', label: 'Lemonade', group: 'pop' },
+  { id: 'poolParty', label: 'Pool party', group: 'pop' },
+  { id: 'tropic', label: 'Tropic', group: 'pop' },
+  { id: 'mintChip', label: 'Mint chip', group: 'pop' },
 ];
 
-export const EFFECTS: Record<EffectType, EffectDefinition> = {
+const CORE: Record<CoreEffectType, EffectDefinition> = {
   gaussianBlur: {
     type: 'gaussianBlur', label: 'Gaussian blur', category: 'blur', icon: 'blur', presets: null,
     params: [num('radius', 'Radius', 0, 200, 20, 'px')],
@@ -87,15 +104,15 @@ export const EFFECTS: Record<EffectType, EffectDefinition> = {
     params: [num('amount', 'Amount', 0, 100, 25, '%'), num('centerX', 'Centre X', 0, 100, 50, '%'), num('centerY', 'Centre Y', 0, 100, 50, '%')],
   },
   chromaticAberration: {
-    type: 'chromaticAberration', label: 'Chromatic aberration', category: 'stylize', icon: 'vector-difference', presets: null,
+    type: 'chromaticAberration', label: 'Chromatic aberration', category: 'light', icon: 'vector-difference', presets: null,
     params: [num('amount', 'Amount', 0, 100, 12, 'px'), angle('angle', 'Angle', 0), num('radial', 'Radial', 0, 100, 0, '%')],
   },
   glow: {
-    type: 'glow', label: 'Glow', category: 'stylize', icon: 'lightbulb-on-outline', presets: null,
+    type: 'glow', label: 'Glow', category: 'light', icon: 'lightbulb-on-outline', presets: null,
     params: [num('radius', 'Radius', 0, 200, 40, 'px'), num('intensity', 'Intensity', 0, 300, 100, '%'), num('threshold', 'Threshold', 0, 100, 40, '%'), color('color', 'Tint', '#FFFFFF')],
   },
   vignette: {
-    type: 'vignette', label: 'Vignette', category: 'stylize', icon: 'circle-opacity', presets: null,
+    type: 'vignette', label: 'Vignette', category: 'light', icon: 'circle-opacity', presets: null,
     params: [num('amount', 'Amount', -100, 100, 50, '%'), num('size', 'Size', 0, 100, 50, '%'), num('feather', 'Feather', 1, 100, 60, '%'), color('color', 'Colour', '#000000')],
   },
   dropShadow: {
@@ -125,11 +142,11 @@ export const EFFECTS: Record<EffectType, EffectDefinition> = {
     params: [num('intensity', 'Intensity', 0, 100, 80, '%')],
   },
   grain: {
-    type: 'grain', label: 'Film grain', category: 'stylize', icon: 'grain', presets: null,
+    type: 'grain', label: 'Film grain', category: 'retro', icon: 'grain', presets: null,
     params: [num('amount', 'Amount', 0, 100, 25, '%'), num('size', 'Size', 1, 10, 2, 'px', 0.5)],
   },
   pixelate: {
-    type: 'pixelate', label: 'Pixelate', category: 'stylize', icon: 'grid', presets: null,
+    type: 'pixelate', label: 'Pixelate', category: 'retro', icon: 'grid', presets: null,
     params: [num('size', 'Block size', 1, 200, 20, 'px')],
   },
   wave: {
@@ -137,14 +154,36 @@ export const EFFECTS: Record<EffectType, EffectDefinition> = {
     params: [num('amplitude', 'Amplitude', 0, 200, 20, 'px'), num('wavelength', 'Wavelength', 10, 1000, 200, 'px'), num('speed', 'Speed', 0, 10, 1, '', 0.1), angle('angle', 'Angle', 0)],
   },
   glitch: {
-    type: 'glitch', label: 'Glitch', category: 'distort', icon: 'flash-alert-outline', presets: null,
+    type: 'glitch', label: 'Glitch', category: 'retro', icon: 'flash-alert-outline', presets: null,
     params: [num('amount', 'Amount', 0, 100, 40, '%'), num('speed', 'Speed', 0, 30, 10, '', 0.5), num('blockSize', 'Block size', 2, 200, 40, 'px')],
   },
   mosaicTile: {
-    type: 'mosaicTile', label: 'Tile', category: 'distort', icon: 'view-grid-outline', presets: null,
+    type: 'mosaicTile', label: 'Tile', category: 'repeat', icon: 'view-grid-outline', presets: null,
     params: [num('columns', 'Columns', 1, 12, 2), num('rows', 'Rows', 1, 12, 2), num('mirror', 'Mirror', 0, 1, 0)],
   },
 };
+
+const packed = Object.fromEntries(
+  Object.entries<PackEffect>(PACK_EFFECTS).map(([type, def]) => [type, { ...def, type: type as PackEffectType, presets: null }]),
+) as Record<PackEffectType, EffectDefinition>;
+
+export const EFFECTS: Record<EffectType, EffectDefinition> = { ...CORE, ...packed };
+
+/** Categories in menu order. */
+export const EFFECT_CATEGORIES: { id: EffectCategory; label: string; short: string }[] = [
+  { id: 'light', label: 'Light & Lens', short: 'Light' },
+  { id: 'color', label: 'Colour', short: 'Colour' },
+  { id: 'blur', label: 'Blur & Focus', short: 'Blur' },
+  { id: 'retro', label: 'Retro & Glitch', short: 'Retro' },
+  { id: 'motion', label: 'Move & Shake', short: 'Motion' },
+  { id: 'distort', label: 'Distort & Warp', short: 'Distort' },
+  { id: 'particles', label: 'Weather & Particles', short: 'Particles' },
+  { id: 'art', label: 'Art & Sketch', short: 'Art' },
+  { id: 'repeat', label: 'Repeat & Mirror', short: 'Repeat' },
+  { id: 'reveal', label: 'Opacity & Reveal', short: 'Reveal' },
+  { id: 'edge', label: 'Edge & Shadow', short: 'Edge' },
+  { id: 'key', label: 'Matte & Key', short: 'Key' },
+];
 
 export const EFFECT_LIST: EffectDefinition[] = Object.values(EFFECTS);
 

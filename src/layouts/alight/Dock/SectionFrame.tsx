@@ -1,14 +1,15 @@
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import type { Layer } from '@/engine/types';
 import { useEditorStore } from '@/engine/useEditorStore';
 import { EasingPanel, ErrorBoundary, tokens, useTheme } from '@/ui';
 
+import { visibleSegments } from '../common/keyframes';
 import { useAlightUi } from '../state/alightUi';
 import { LeftRail } from './LeftRail';
 import { SECTION_COMPONENTS } from './sectionComponents';
-import { SectionScroll } from './sectionScroll';
+import { SectionPanel } from './sectionPanel';
 import { hasSection, type SectionId } from './sections';
 
 /** Sections that lay out the whole panel themselves instead of scrolling. */
@@ -21,6 +22,7 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
   const curve = useAlightUi((s) => s.curve);
   const rail = useAlightUi((s) => s.rail);
   const closeSection = useAlightUi((s) => s.closeSection);
+  const setCurve = useAlightUi((s) => s.setCurve);
   const valid = section !== null && hasSection(layer, section);
 
   // Another kind of layer can be selected on the canvas while a section is open.
@@ -32,8 +34,13 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
     if (section !== 'editShape' && useEditorStore.getState().drawMode === 'editPath') useEditorStore.getState().setDrawMode(null);
   }, [section]);
 
+  // Undo can take away the last stretch between two keyframes, and with it what the curve editor edits.
+  const curveless = curve && !(rail?.paths ?? []).some((path) => visibleSegments(layer, path).length > 0);
+  useEffect(() => {
+    if (curveless) setCurve(false);
+  }, [curveless, setCurve]);
   const list = useRef<ScrollView>(null);
-  const scrollTo = useCallback((y: number) => list.current?.scrollTo({ y, animated: true }), []);
+  const panel = useMemo(() => ({ height, scrollTo: (y: number) => list.current?.scrollTo({ y, animated: true }) }), [height]);
 
   if (!valid) return <View style={{ height, backgroundColor: theme.surface2 }} />;
   const Content = SECTION_COMPONENTS[section];
@@ -49,9 +56,9 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
               <Content key={key} layerId={layer.id} />
             ) : (
               <ScrollView key={key} ref={list} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                <SectionScroll.Provider value={scrollTo}>
+                <SectionPanel.Provider value={panel}>
                   <Content layerId={layer.id} />
-                </SectionScroll.Provider>
+                </SectionPanel.Provider>
               </ScrollView>
             )}
           </ErrorBoundary>
