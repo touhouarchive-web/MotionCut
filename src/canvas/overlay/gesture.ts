@@ -131,6 +131,9 @@ function chooseTool(c: Ctx, f: Frame, fingers: Finger[], at: Vec2, held: number)
   const two = fingers.length > 1;
   if (mode !== null && mode !== 'editPath') return two ? startWorkspace(c, fingers) : none;
 
+  // CapCut mode has no sign that the view is zoomed and no button to reset it, so outside of
+  // drawing a zoomed view there would be mistaken for a bigger clip.
+  const zooms = c.m.look.value === 'full' || mode === 'editPath';
   const selected = two ? null : grabAt(c, f, at);
   const info = selected?.info ?? selectedInfo(c, f);
   if (info !== null) {
@@ -138,7 +141,7 @@ function chooseTool(c: Ctx, f: Frame, fingers: Finger[], at: Vec2, held: number)
     const maskId = c.m.maskId.value;
     const editsMask = maskId !== null && info.layer.masks.some((k) => k.id === maskId);
     if (info.locked && (editsMask || mode === 'editPath' || info.kind !== 'none')) {
-      if (two) return startWorkspace(c, fingers);
+      if (two && zooms) return startWorkspace(c, fingers);
       scheduleOnRN(c.js.hint, 'locked');
       return none;
     }
@@ -160,7 +163,7 @@ function chooseTool(c: Ctx, f: Frame, fingers: Finger[], at: Vec2, held: number)
       return startTransform(c, f, [info.id], fingers) ?? none;
     }
   }
-  if (two) return startWorkspace(c, fingers);
+  if (two && zooms) return startWorkspace(c, fingers);
 
   const ids = c.m.selection.value;
   if (ids.length > 1) {
@@ -168,7 +171,9 @@ function chooseTool(c: Ctx, f: Frame, fingers: Finger[], at: Vec2, held: number)
     if (together !== null) return together;
   }
   // Nothing on screen is selected: take whatever is under the finger.
-  const hit = layersAt(f.scene, f.compId, f.time, screenToComp(f.map, at), c.measure)[0];
+  const second = fingers[1];
+  const spot = second === undefined ? at : { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
+  const hit = layersAt(f.scene, f.compId, f.time, screenToComp(f.map, spot), c.measure)[0];
   if (hit !== undefined) {
     c.m.selection.value = [hit];
     scheduleOnRN(c.js.select, hit);

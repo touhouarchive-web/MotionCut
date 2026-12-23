@@ -117,4 +117,12 @@ describe('chooseEncoder', () => {
     expect(chooseEncoder(portrait, settings({ resolution: 2160, fps: 60 }), none)).toBeNull();
     expect(new Set(asked).size).toBe(asked.length);
   });
+
+  it('takes an offer that breaks our rules rather than refuse, but only in the right shape', () => {
+    const odd = (width: number, height: number, _fps: number, bitRate: number): EncoderConfig[] => [
+      { encoderName: 'c2.mtk.avc.encoder', hardwareAccelerated: true, width: 1088, height: 1920, frameRate: 25, bitRate },
+      { encoderName: 'c2.mtk.avc.encoder', hardwareAccelerated: true, width: height, height: width, frameRate: 60, bitRate },
+    ];
+    expect(chooseEncoder(portrait, settings({ fps: 30 }), odd)).toMatchObject({ width: 1088, height: 1920, fps: 25 });
+  });
 });

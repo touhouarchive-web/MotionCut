@@ -1,4 +1,4 @@
-import { memo, useEffect } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import type { Layer } from '@/engine/types';
@@ -8,6 +8,7 @@ import { EasingPanel, ErrorBoundary, tokens, useTheme } from '@/ui';
 import { useAlightUi } from '../state/alightUi';
 import { LeftRail } from './LeftRail';
 import { SECTION_COMPONENTS } from './sectionComponents';
+import { SectionScroll } from './sectionScroll';
 import { hasSection, type SectionId } from './sections';
 
 /** Sections that lay out the whole panel themselves instead of scrolling. */
@@ -31,6 +32,9 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
     if (section !== 'editShape' && useEditorStore.getState().drawMode === 'editPath') useEditorStore.getState().setDrawMode(null);
   }, [section]);
 
+  const list = useRef<ScrollView>(null);
+  const scrollTo = useCallback((y: number) => list.current?.scrollTo({ y, animated: true }), []);
+
   if (!valid) return <View style={{ height, backgroundColor: theme.surface2 }} />;
   const Content = SECTION_COMPONENTS[section];
   const key = `${section}:${layer.id}`;
@@ -44,8 +48,10 @@ export const SectionFrame = memo(function SectionFrame({ layer, height }: { laye
             {FILLS.has(section) ? (
               <Content key={key} layerId={layer.id} />
             ) : (
-              <ScrollView key={key} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                <Content layerId={layer.id} />
+              <ScrollView key={key} ref={list} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <SectionScroll.Provider value={scrollTo}>
+                  <Content layerId={layer.id} />
+                </SectionScroll.Provider>
               </ScrollView>
             )}
           </ErrorBoundary>

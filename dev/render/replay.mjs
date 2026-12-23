@@ -17,7 +17,7 @@ function build(root, out) {
   return binary;
 }
 
-export function replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, fontFiles, labelFace, out, root, gl, makeRecorder }) {
+export function replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, fontFiles, labelFace, out, root, gl, makeRecorder, before = 0 }) {
   const { width: w, height: h } = sheet;
   const recorder = makeRecorder(Skia);
   const dir = path.join(out, gl ? 'gl' : 'native');
@@ -27,7 +27,11 @@ export function replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, 
   // The compositor must take its phone path, with nothing left over from the browser one.
   globalThis.SkiaApi = recorder.api;
   delete globalThis.CanvasKit;
-  delete globalThis.__motionCutCanvas;
+  const forget = () => {
+    delete globalThis.__motionCutCanvas;
+    delete globalThis.__motionCutLayers;
+  };
+  forget();
   const taken = [];
   try {
     for (const c of cases) {
@@ -37,7 +41,11 @@ export function replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, 
       lab.images = swap(lab.images, (v) => v, (_, image) => image);
       lab.frames = swap(lab.frames, (v) => v.image, (v, image) => ({ ...v, image }));
       try {
-        taken.push(recorder.take(c.name, w, h, (canvas) => lab.draw(canvas, w, h, fonts, c.overrides ?? null)));
+        const frame = () => recorder.take(c.name, w, h, (canvas) => lab.draw(canvas, w, h, fonts, c.overrides ?? null));
+        const defs = [];
+        for (let k = 0; k < before; k++) defs.push(...frame().defs);
+        const last = frame();
+        taken.push({ ...last, defs: defs.concat(last.defs) });
       } catch (error) {
         problems++;
         console.log(`FAIL native ${name} / ${c.name}:`, error);
@@ -48,7 +56,7 @@ export function replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, 
   } finally {
     globalThis.SkiaApi = Skia;
     globalThis.CanvasKit = CanvasKit;
-    delete globalThis.__motionCutCanvas;
+    forget();
   }
   const images = recorder.images().map((i) => {
     const iw = i.width();

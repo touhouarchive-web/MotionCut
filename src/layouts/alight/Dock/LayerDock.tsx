@@ -134,11 +134,11 @@ function QuickRow({ layer, height, gap, marginBottom }: QuickProps) {
         <Icon name={SECTIONS.speed.icon} size={23} color={speed ? theme.text : '#4C5063'} />
       </Pressable>
       <View style={[styles.segment, styles.button]}>
-        <CutButton cut="start" onPress={() => trim('start')} label="Cut away everything before the playhead" testID="alight-trim-start" />
+        <CutButton cut="start" onPress={() => trim('start')} label="Start the layer at the playhead" testID="alight-trim-start" />
         <View style={styles.divider} />
         <CutButton cut="split" onPress={split.run} label="Split at the playhead" testID="alight-split" />
         <View style={styles.divider} />
-        <CutButton cut="end" onPress={() => trim('end')} label="Cut away everything after the playhead" testID="alight-trim-end" />
+        <CutButton cut="end" onPress={() => trim('end')} label="End the layer at the playhead" testID="alight-trim-end" />
       </View>
       <Pressable
         onPress={() => (sounding ? toggleMuted(layer.id) : toast('This layer makes no sound'))}

@@ -1,4 +1,4 @@
-import { Skia, type SkImage, TileMode, useImage } from '@shopify/react-native-skia';
+import { FilterMode, MipmapMode, Skia, type SkImage, TileMode, useImage } from '@shopify/react-native-skia';
 import { useMemo } from 'react';
 
 import { drawScene } from '@/canvas/drawScene';
@@ -65,6 +65,20 @@ function drawnFrame(comp: Composition, time: number, fonts: FontMap): SkImage | 
   return surface.makeImageSnapshot();
 }
 
+const COPY_SIDE = 640;
+
+/** Playback frees its pictures as soon as their file leaves the project, which one tap on Undo can do. */
+function ownCopy(image: SkImage): SkImage | null {
+  const scale = Math.min(1, COPY_SIDE / Math.max(image.width(), image.height()));
+  const surface = Skia.Surface.Make(Math.max(1, Math.round(image.width() * scale)), Math.max(1, Math.round(image.height() * scale)));
+  if (!surface) return null;
+  const canvas = surface.getCanvas();
+  canvas.scale(scale, scale);
+  canvas.drawImageOptions(image, 0, 0, FilterMode.Linear, MipmapMode.Linear);
+  surface.flush();
+  return surface.makeImageSnapshot();
+}
+
 /**
  * The picture that looks are tried on: the frame at the playhead of the given
  * clip, or of the clip on screen, or what the project's shapes and titles look
@@ -81,7 +95,8 @@ export function useSample(layer: Layer | null): SkImage | null {
       return { videoId: found.assetId, times: [clampedSourceTime(found, now - found.start)], still: null, uri: null, frame: null };
     }
     if (found?.type === 'image') {
-      const decoded = images.value[found.assetId] ?? null;
+      const shown = images.value[found.assetId];
+      const decoded = shown ? ownCopy(shown) : null;
       const file = useProjectStore.getState().project?.assets[found.assetId]?.uri ?? null;
       return { videoId: '', times: [], still: decoded, uri: decoded ? null : file, frame: null };
     }

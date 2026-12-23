@@ -145,6 +145,10 @@ export function useOverlayModel(options: {
     if (drawMode !== 'maskPath') lasso.value = true;
     scheduleOnUI(resetDrawingOnUI, m);
   }, [activeMaskId, drawMode, maskId, mode, lasso, m]);
+  useEffect(() => {
+    // Zoomed in to draw: CapCut mode has no button for going back.
+    if (look === 'simple' && drawMode === null) workspace.value = withTiming(FIT_VIEW, { duration: 180 }) as unknown as WorkspaceView;
+  }, [look, drawMode, workspace]);
 
   const [path, setPath] = useState<PathStatus>(NO_NODE);
   const latest = useRef({ pause: playback.pause, onEditText });

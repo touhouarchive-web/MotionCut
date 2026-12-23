@@ -37,15 +37,17 @@ export function makeRecorder(Skia) {
     if (!kinds.includes(object.kind)) throw new Error(`${object.kind} used as ${kinds}`);
     return object.id;
   };
-  const SHADERS = ['imageShader', 'effectShader', 'linear', 'radial'];
-  const FILTERS = ['runtime', 'blur', 'shadow', 'offset', 'blendFilter', 'pictureFilter'];
+  const SHADERS = ['imageShader', 'effectShader', 'linear', 'radial', 'pictureShader'];
+  const FILTERS = ['runtime', 'blur', 'shadow', 'offset', 'blendFilter', 'pictureFilter', 'crop'];
 
   class Paint extends Native {
     constructor() {
       super('paint');
       this.reset();
+      // The library's constructor does this.
+      this.s.aa = true;
     }
-    reset() { this.s = { aa: false, color: [0, 0, 0, 1], alpha: null, blend: 3, style: 0, width: 0, cap: 0, join: 0, miter: 4, shader: null, filter: null, luma: false }; }
+    reset() { this.s = { aa: false, color: [0, 0, 0, 1], alpha: null, blend: 3, style: 0, width: 0, cap: 0, join: 0, miter: 4, shader: null, filter: null, luma: false, blur: null }; }
     setAntiAlias(v) { this.s.aa = v; }
     setColor(v) { this.s.color = finite(list(v), 'color'); this.s.alpha = null; }
     setAlphaf(v) { this.s.alpha = finite([v], 'alpha')[0]; }
@@ -57,6 +59,7 @@ export function makeRecorder(Skia) {
     setStrokeMiter(v) { this.s.miter = v; }
     setShader(v) { this.s.shader = ref(v, ...SHADERS); }
     setImageFilter(v) { this.s.filter = ref(v, ...FILTERS); }
+    setMaskFilter(v) { ref(v, 'maskBlur'); this.s.blur = v ? v.sigma : null; }
     setColorFilter(v) { ref(v, 'luma'); this.s.luma = v !== null; }
   }
   const paintOf = (p) => { ref(p, 'paint'); return { ...p.s }; };
@@ -96,6 +99,8 @@ export function makeRecorder(Skia) {
     clipRect(r, op, aa) { this.ops.push(['clipRect', finite(box(r), 'clip'), op, aa]); }
     clipPath(p, op, aa) { this.ops.push(['clipPath', ref(p, 'path'), op, aa]); }
     drawPaint(p) { this.ops.push(['drawPaint', paintOf(p)]); }
+    drawColor(c) { this.ops.push(['drawColor', finite(list(c), 'color')]); }
+    drawPicture(p) { this.ops.push(['drawPicture', ref(p, 'picture')]); }
     drawRect(r, p) { this.ops.push(['drawRect', finite(box(r), 'rect'), paintOf(p)]); }
     drawRRect(r, p) { this.ops.push(['drawRRect', finite(box(r.rect), 'rrect'), r.rx, r.ry, paintOf(p)]); }
     drawPath(path, p) { this.ops.push(['drawPath', ref(path, 'path'), paintOf(p)]); }
@@ -121,7 +126,7 @@ export function makeRecorder(Skia) {
       const want = ['image', 'aux', 'mask'].slice(0, names.length);
       if (names.join() !== want.join()) throw new Error(`children ${names}`);
       return new Native('runtime', {
-        effect: builder.effect, uniforms: builder.uniforms.flat(), reach: finite([reach], 'reach')[0],
+        effect: builder.effect, uniforms: builder.uniforms, reach: finite([reach], 'reach')[0],
         inputs: inputs.map((i) => ref(i, ...FILTERS)),
       });
     },
@@ -137,6 +142,7 @@ export function makeRecorder(Skia) {
       if (!back) throw new Error('native MakeBlend needs a background');
       return new Native('blendFilter', { mode, back: ref(back, ...FILTERS), front: ref(front, ...FILTERS) });
     },
+    MakeCrop: (rect, tile, input) => new Native('crop', { rect: finite(box(rect), 'crop'), tile, input: ref(input, ...FILTERS) }),
     MakePicture: (picture, rect) => new Native('pictureFilter', { picture: ref(picture, 'picture'), rect: box(rect) }),
   };
 
@@ -165,15 +171,20 @@ export function makeRecorder(Skia) {
     RuntimeShaderBuilder(effect) {
       const b = new Native('shaderBuilder');
       b.effect = ref(effect, 'effect');
-      b.uniforms = Array.from({ length: effect.count / 4 }, () => null);
+      b.uniforms = null;
       b.setUniform = (name, value) => {
-        const i = Number(name.slice(1));
-        if (value.length !== 4 || !(i < b.uniforms.length)) throw new Error(`uniform ${name} = ${value}`);
-        b.uniforms[i] = finite(value, name);
+        if (name !== 'u' || value.length !== effect.count) throw new Error(`uniform ${name} = ${value}`);
+        b.uniforms = [...finite(value, name)];
       };
       return b;
     },
     ImageFilter,
+    MaskFilter: {
+      MakeBlur(style, sigma, respectCTM) {
+        if (style !== 0 || respectCTM !== true) throw new Error('only normal blurs in canvas units');
+        return Object.assign(new Native('maskBlur'), { sigma: finite([sigma], 'sigma')[0] });
+      },
+    },
     ColorFilter: { MakeLumaColorFilter: () => new Native('luma') },
     Shader: {
       MakeLinearGradient: (a, b, colors, stops, tile, m) =>
@@ -185,8 +196,16 @@ export function makeRecorder(Skia) {
       const r = new Native('recorder');
       let canvas = null;
       let bounds = null;
-      r.beginRecording = (b) => { bounds = box(b); canvas = new Canvas(); return canvas; };
-      r.finishRecordingAsPicture = () => new Native('picture', { bounds, ops: canvas.ops });
+      r.beginRecording = (b) => { bounds = b ? box(b) : [0, 0, 2e6, 2e6]; canvas = new Canvas(); return canvas; };
+      r.finishRecordingAsPicture = () => {
+        const picture = new Native('picture', { bounds, ops: canvas.ops });
+        picture.makeShader = (tx, ty, filter, matrix, rect) => {
+          // As with saveLayer, native code keeps a pointer to the rect.
+          ref(rect, 'rect');
+          return new Native('pictureShader', { picture: ref(picture, 'picture'), tx, ty, filter, matrix: matrixOf(matrix), rect: finite(box(rect), 'tile') });
+        };
+        return picture;
+      };
       return r;
     },
     ParagraphBuilder: {

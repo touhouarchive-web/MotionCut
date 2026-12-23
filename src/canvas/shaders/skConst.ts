@@ -7,6 +7,7 @@
  */
 import type {
   BlendMode,
+  BlurStyle,
   ClipOp,
   FillType,
   FilterMode,
@@ -43,6 +44,8 @@ export const CAP_SQUARE = 2 as StrokeCap;
 export const JOIN_MITER = 0 as StrokeJoin;
 export const JOIN_ROUND = 1 as StrokeJoin;
 export const JOIN_BEVEL = 2 as StrokeJoin;
+
+export const BLUR_NORMAL = 0 as BlurStyle;
 
 export const FILL_EVEN_ODD = 1 as FillType;
 

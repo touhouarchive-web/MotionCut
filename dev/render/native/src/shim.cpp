@@ -12,10 +12,7 @@ extern "C" SkImageFilter *mc_runtime_filter(SkRuntimeEffect *effect, const float
                                             SkImageFilter *const *inputs, int count) {
   static const char *kNames[] = {"image", "aux", "mask"};
   SkRuntimeShaderBuilder builder(sk_ref_sp(effect));
-  for (int i = 0; i < vec4s; i++) {
-    std::string name = "u" + std::to_string(i);
-    builder.uniform(name.c_str()).set(uniforms + i * 4, 4);
-  }
+  builder.uniform("u").set(uniforms, vec4s * 4);
   std::vector<std::string_view> names;
   std::vector<sk_sp<SkImageFilter>> filters;
   for (int i = 0; i < count; i++) {

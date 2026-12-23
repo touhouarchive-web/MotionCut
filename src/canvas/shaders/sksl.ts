@@ -3,9 +3,12 @@
  *
  * Conventions, relied on by effects/backends.ts:
  * - Children are named `image`, `aux`, `mask`, in that order.
- * - All uniforms are float4, named u0, u1, ... So one flat number[] serves both
+ * - All uniforms are float4, written u0, u1, ... and declared by `programSource`
+ *   as one array `u`. So one flat number[] serves both
  *   `RuntimeEffect.makeShader` and `RuntimeShaderBuilder.setUniform`, and no
  *   packing rule can go wrong.
+ * - A step that reads only its own pixel (`image.eval(p)`) can be compiled into
+ *   the step before it: one pass over the picture instead of two.
  * - Coordinates are raster space: layer px times the raster scale. One unit is
  *   about one output pixel. Sizes arrive already scaled.
  * - Colours in and out are PREMULTIPLIED. A shader that changes colour divides
@@ -47,11 +50,27 @@ float hash(float2 p) {
 }
 `;
 
-/** `taps`: samples per child, used to decide which effects may be merged into one draw. */
-type ShaderSource = { source: string; children: 1 | 2 | 3; taps: number };
+const CHROMA = `
+float2 chroma(float3 c) {
+  return float2(dot(c, float3(-0.1146, -0.3854, 0.5)), dot(c, float3(0.5, -0.4542, -0.0458)));
+}
+`;
 
-const program = (source: string, taps = 1, children: 1 | 2 | 3 = 1): ShaderSource => ({
-  source: `uniform shader image;\n${children > 1 ? 'uniform shader aux;\n' : ''}${children > 2 ? 'uniform shader mask;\n' : ''}${source}`,
+type ShaderSource = {
+  /** Functions it shares with others, declared once per program. */
+  helpers: string[];
+  body: string;
+  /** How many float4 uniforms it takes. */
+  uniforms: number;
+  children: 1 | 2 | 3;
+  /** Samples per child, used to decide which effects may be merged into one draw. */
+  taps: number;
+};
+
+const program = (source: string, taps = 1, children: 1 | 2 | 3 = 1, ...helpers: string[]): ShaderSource => ({
+  helpers,
+  body: source.replace(/^uniform float4 u\d;.*$/gm, '').trim(),
+  uniforms: (source.match(/^uniform float4 u\d;/gm) ?? []).length,
   children,
   taps,
 });
@@ -73,17 +92,17 @@ half4 main(float2 p) {
 
 export const SHADERS = {
   /** Repeats an opaque picture's edge pixels outwards, for a blur that follows. */
-  extend: program(`${EDGE}
+  extend: program(`
 uniform float4 u0; // rect
-half4 main(float2 p) { return image.eval(edge(p, u0)); }`),
+half4 main(float2 p) { return image.eval(edge(p, u0)); }`, 1, 1, EDGE),
 
   /** Cuts back to the picture's rectangle. */
-  crop: program(`${EDGE}
+  crop: program(`
 uniform float4 u0; // rect
-half4 main(float2 p) { return image.eval(p) * half(cover(p, u0)); }`),
+half4 main(float2 p) { return image.eval(p) * half(cover(p, u0)); }`, 1, 1, EDGE),
 
   /** 16 evenly spaced samples along a line. Run twice, the second time 16x finer, it is a 256-tap box. */
-  directionalBlur: program(`${EDGE}
+  directionalBlur: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // step.xy
 half4 main(float2 p) {
@@ -92,10 +111,10 @@ half4 main(float2 p) {
     s += float4(image.eval(edge(p + u1.xy * (float(i) - 7.5), u0)));
   }
   return half4(s / 16.0) * half(cover(p, u0));
-}`, 16),
+}`, 16, 1, EDGE),
 
   /** Same idea on a ray from the centre: scales multiply, so two passes combine exactly. */
-  zoomBlur: program(`${EDGE}
+  zoomBlur: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // centre.xy, log-scale step
 half4 main(float2 p) {
@@ -105,9 +124,9 @@ half4 main(float2 p) {
     s += float4(image.eval(edge(u1.xy + d * exp(u1.z * (float(i) - 7.5)), u0)));
   }
   return half4(s / 16.0) * half(cover(p, u0));
-}`, 16),
+}`, 16, 1, EDGE),
 
-  chromaticAberration: program(`${EDGE}
+  chromaticAberration: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // offset.xy, radial px at the corner
 uniform float4 u2; // centre.xy, 1 / half diagonal
@@ -117,10 +136,10 @@ half4 main(float2 p) {
   half4 g = image.eval(edge(p, u0));
   half4 b = image.eval(edge(p - v, u0));
   return half4(r.r, g.g, b.b, max(r.a, max(g.a, b.a))) * half(cover(p, u0));
-}`, 3),
+}`, 3, 1, EDGE),
 
   /** What glows: bright areas, tinted, premultiplied. */
-  glowSource: program(`${COLOR}
+  glowSource: program(`
 uniform float4 u0; // threshold
 uniform float4 u1; // tint.rgb
 half4 main(float2 p) {
@@ -131,10 +150,10 @@ half4 main(float2 p) {
   // How far above the threshold it is, so a bright sky glows a little and a lamp a lot.
   float w = clamp((l - u0.x) / max(1.0 - u0.x, 0.05), 0.0, 1.0);
   return half4(half3(x * u1.rgb * w) * c.a, half(w) * c.a);
-}`),
+}`, 1, 1, COLOR),
 
   /** Adds a wide halo and a tight core. Light adds up less near white, so bright areas keep their detail. */
-  glowMix: program(`${HASH}
+  glowMix: program(`
 uniform float4 u0; // intensity
 half4 main(float2 p) {
   float4 c = float4(image.eval(p));
@@ -144,7 +163,7 @@ half4 main(float2 p) {
   g = 1.0 - exp(-1.6 * g * u0.x);
   float a = c.a + max(g.r, max(g.g, g.b)) * (1.0 - c.a);
   return half4(half3(min(c.rgb + g * (1.0 - 0.85 * c.rgb), a)), half(a));
-}`, 1, 3),
+}`, 1, 3, HASH),
 
   vignette: program(`
 uniform float4 u0; // content rect
@@ -182,9 +201,6 @@ half4 main(float2 p) {
 uniform float4 u0; // key Cb, Cr, similarity, smoothness
 uniform float4 u1; // spill, use RGB distance (grey keys), 1 / key chroma
 uniform float4 u2; // key rgb
-float2 chroma(float3 c) {
-  return float2(dot(c, float3(-0.1146, -0.3854, 0.5)), dot(c, float3(0.5, -0.4542, -0.0458)));
-}
 half4 main(float2 p) {
   half4 c = image.eval(p);
   if (c.a <= 0.0) { return half4(0.0); }
@@ -216,10 +232,10 @@ half4 main(float2 p) {
   }
   float a = float(c.a) * m;
   return half4(half3(x * a), half(a));
-}`),
+}`, 1, 1, CHROMA),
 
   /** Every slider of Colour Adjust in one pass. */
-  colorAdjust: program(`${COLOR}
+  colorAdjust: program(`
 uniform float4 u0; // brightness, contrast, saturation, exposure   (-1..1)
 uniform float4 u1; // temperature, tint, hue (radians), highlights
 uniform float4 u2; // shadows, fade
@@ -263,10 +279,10 @@ half4 main(float2 p) {
   x = mix(x, x * 0.74 + 0.17, u2.y);
   x = clamp(x, 0.0, 1.0);
   return half4(half3(x) * c.a, c.a);
-}`),
+}`, 1, 1, COLOR),
 
   /** A filter look: tone curve per channel, split toning, saturation. Numbers in colorMatrix.ts. */
-  grade: program(`${COLOR}
+  grade: program(`
 uniform float4 u0; // intensity, saturation, contrast, fade
 uniform float4 u1; // gain.rgb, vibrance
 uniform float4 u2; // gamma.rgb, soft light
@@ -295,9 +311,9 @@ half4 main(float2 p) {
   x = mix(x, x * 0.76 + 0.15, u0.w);
   x = clamp(mix(src, x, u0.x), 0.0, 1.0);
   return half4(half3(x) * c.a, c.a);
-}`),
+}`, 1, 1, COLOR),
 
-  grain: program(`${COLOR}${HASH}
+  grain: program(`
 uniform float4 u0; // origin.xy, 1 / grain size, amount
 uniform float4 u1; // seed.xy
 half4 main(float2 p) {
@@ -316,9 +332,9 @@ half4 main(float2 p) {
   float w = 0.35 + 0.65 * (1.0 - abs(2.0 * l - 1.0));
   x = clamp(x + (n - 0.5) * u0.w * w, 0.0, 1.0);
   return half4(half3(x) * c.a, c.a);
-}`),
+}`, 1, 1, COLOR, HASH),
 
-  pixelate: program(`${EDGE}
+  pixelate: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // centre.xy, block size
 half4 main(float2 p) {
@@ -331,19 +347,19 @@ half4 main(float2 p) {
     }
   }
   return half4(c / 9.0) * half(cover(p, u0));
-}`, 9),
+}`, 9, 1, EDGE),
 
-  wave: program(`${EDGE}
+  wave: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // travel direction.xy, amplitude, 2 pi / wavelength
 uniform float4 u2; // centre.xy, phase
 half4 main(float2 p) {
   float s = sin(dot(p - u2.xy, u1.xy) * u1.w - u2.z) * u1.z;
   return image.eval(edge(p + float2(-u1.y, u1.x) * s, u0)) * half(cover(p, u0));
-}`),
+}`, 1, 1, EDGE),
 
   /** Rows of blocks jump sideways and their colours come apart. */
-  glitch: program(`${EDGE}${HASH}
+  glitch: program(`
 uniform float4 u0; // rect
 uniform float4 u1; // origin.xy, block height, amount 0..1
 uniform float4 u2; // seed, largest shift px, colour split px
@@ -366,7 +382,7 @@ half4 main(float2 p) {
   float flash = step(1.0 - 0.10 * u1.w, hash(float2(col + 17.0 * band, u2.x + 23.0)));
   c.rgb = mix(c.rgb, half3(c.a) - c.brg, half(flash) * 0.85);
   return c * half(cover(p, u0));
-}`, 3),
+}`, 3, 1, EDGE, HASH),
 
   mosaicTile: program(`
 uniform float4 u0; // content rect
@@ -409,3 +425,29 @@ half4 main(float2 p) {
 } satisfies Record<string, ShaderSource>;
 
 export type ShaderKey = keyof typeof SHADERS;
+
+/**
+ * The SkSL of one step, or of several compiled into one. In a chain every step
+ * but the first reads its picture from the step before.
+ */
+export function programSource(keys: ShaderKey[]): string {
+  'worklet';
+  const first = SHADERS[keys[0]!];
+  let head = 'uniform shader image;\n';
+  if (first.children > 1) head += 'uniform shader aux;\n';
+  if (first.children > 2) head += 'uniform shader mask;\n';
+  const helpers: string[] = [];
+  let steps = '';
+  let offset = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const step = SHADERS[keys[i]!];
+    for (let h = 0; h < step.helpers.length; h++) if (helpers.indexOf(step.helpers[h]!) < 0) helpers.push(step.helpers[h]!);
+    let body = step.body;
+    for (let u = 0; u < step.uniforms; u++) body = body.replace(new RegExp(`\\bu${u}\\b`, 'g'), `u[${offset + u}]`);
+    if (i > 0) body = body.split('image.eval(').join(`step${i - 1}(`);
+    if (i < keys.length - 1) body = body.replace('half4 main(', `half4 step${i}(`);
+    steps += `${body}\n`;
+    offset += step.uniforms;
+  }
+  return `${head}uniform float4 u[${offset}];\n${helpers.join('')}${steps}`;
+}

@@ -17,8 +17,9 @@ export const AddClipButton = memo(function AddClipButton({ rows }: { rows: LaneR
   const playback = usePlayback();
   const busy = useCapCutUi((s) => s.busy !== null);
   const primary = rows.find((r) => r.type === 'primary');
-  // A group has no storyline; "+" then sits beside its first lane.
-  const place = layout.find((r) => r.id === (primary?.key ?? rows[0]?.key));
+  // A group has no storyline; "+" then sits beside its first lane of pictures, not on the "Add audio" row.
+  const beside = primary ?? rows.find((r) => r.type === 'lane' && r.family !== 'audio') ?? rows[0];
+  const place = layout.find((r) => r.id === beside?.key);
   // An empty storyline offers the same thing in words.
   if (!place || primary?.layers.length === 0) return null;
   return (

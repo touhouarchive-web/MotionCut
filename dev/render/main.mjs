@@ -3,7 +3,7 @@ import path from 'node:path';
 import CanvasKitInit from 'canvaskit-wasm/bin/full/canvaskit';
 import { JsiSkApi } from '../../node_modules/@shopify/react-native-skia/src/skia/web/JsiSkia';
 import { sheets } from './scenes.mjs';
-import { drawScene, useDrawScene } from './lab.mjs';
+import { drawOptions, drawScene, useDrawScene } from './lab.mjs';
 import { toRemote } from './worklets.mjs';
 import { compareScales } from './scales.mjs';
 import { checkEnums } from './enums.mjs';
@@ -15,6 +15,11 @@ const out = process.env.MC_RENDER_OUT;
 const args = process.argv.slice(2);
 const native = args.includes('--native');
 const wanted = args.filter((a) => !a.startsWith('--'));
+/** Frames drawn before the one that counts, so that layers at rest are drawn from what was kept. */
+const before = args.includes('--rest') ? 2 : 0;
+if (before > 0) drawOptions.keepPixels = 1;
+const quality = args.find((a) => a.startsWith('--quality='));
+if (quality) drawOptions.quality = Number(quality.split('=')[1]);
 
 const FAMILIES = {
   Inter: 'Inter', Montserrat: 'Montserrat', Fredoka: 'Fredoka', Anton: 'Anton', BebasNeue: 'Bebas Neue',
@@ -83,6 +88,7 @@ async function main() {
           dark.setColor(Skia.Color((cx + cy) % 32 === 0 ? '#5a5a64' : '#74747e'));
           target.drawRect({ x: cx, y: cy, width: 16, height: 16 }, dark);
         }
+        for (let k = 0; k < before; k++) c.lab.draw(Skia.Surface.Make(w, h).getCanvas(), w, h, fonts, c.overrides ?? null);
         c.lab.draw(target, w, h, fonts, c.overrides ?? null);
         s.flush();
         canvas.drawImage(s.makeImageSnapshot(), x, y);
@@ -105,7 +111,7 @@ async function main() {
     const file = path.join(out, `${name}.png`);
     writeFileSync(file, page.makeImageSnapshot().encodeToBytes());
     console.log(`${file}  ${cases.length} pictures  ${Date.now() - start} ms`);
-    if (native) failures += replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, fontFiles, labelFace, out, root, gl: args.includes('--gl'), makeRecorder });
+    if (native) failures += replay({ Skia, CanvasKit, name, sheet, cases, originals, fonts, fontFiles, labelFace, out, root, gl: args.includes('--gl'), makeRecorder, before });
   }
   console.log(failures === 0 ? 'ok' : `${failures} problems`);
   process.exitCode = failures === 0 ? 0 : 1;

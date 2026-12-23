@@ -18,6 +18,7 @@ import {
   WaveformStrip,
 } from '@/ui/timeline';
 
+import { trimFree } from '../common/actions';
 import { isPrimary, layerTitle } from '../common/layerInfo';
 import { getComp, getLayer, getProject, getTrackOf } from '../common/project';
 import { ROW_HEIGHT } from '../screen';
@@ -46,7 +47,8 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
   const { ppsState } = useTimeline();
   // On a short bar the keyframes would hide half of the name, which the top bar shows anyway.
   const crowded = alone && layer.duration * ppsState < ROOM_FOR_BOTH && hasInnerKeyframe(layer);
-  const storyline = useProjectStore((s) => s.project?.magnetic ?? false) && isPrimary(track);
+  const onStoryline = isPrimary(track);
+  const storyline = useProjectStore((s) => s.project?.magnetic ?? false) && onStoryline;
   const hidden = !layer.visible || (track?.hidden ?? false);
 
   const onPress = useCallback((pressed: Layer) => {
@@ -82,6 +84,7 @@ export const LayerBar = memo(function LayerBar({ layer, track, selected }: Props
         // Neighbours on the magnetic storyline give way, so they don't limit a trim.
         magnetic={storyline}
         onDrop={dropLayer}
+        onTrim={onStoryline ? undefined : trimFree}
         onDragEnd={restoreSelection}
         badges={
           <>

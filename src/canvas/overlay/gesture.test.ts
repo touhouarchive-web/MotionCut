@@ -432,6 +432,30 @@ describe('two fingers', () => {
     t.tap({ x: 180, y: 200 }, 120);
     expect(isAtFit(t.m.workspace.value)).toBe(true);
   });
+
+  it('in the simple look two fingers take the layer under them and never zoom the view', () => {
+    const t = setup();
+    t.m.look.value = 'simple';
+    const pinch = (y: number) => {
+      t.down(0, { x: 150, y });
+      t.down(1, { x: 210, y });
+      t.move({ id: 0, x: 145, y });
+      t.move({ id: 0, x: 90, y }, { id: 1, x: 270, y });
+      t.up(0, { x: 90, y });
+      t.up(1, { x: 270, y });
+    };
+    t.mirror();
+    pinch(200);
+    expect(isAtFit(t.m.workspace.value)).toBe(true);
+
+    const id = store().addShapeLayer('rectangle');
+    editor().select(null);
+    t.mirror();
+    pinch(200);
+    expect(isAtFit(t.m.workspace.value)).toBe(true);
+    expect(editor().selectedLayerIds).toEqual([id]);
+    expect(sampleNumber(layerNow(id).transform.scaleX, 0)).toBeGreaterThan(2);
+  });
 });
 
 describe('gizmo handles', () => {

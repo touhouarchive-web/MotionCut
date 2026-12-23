@@ -15,10 +15,28 @@ import type { Box } from './space';
 
 /** An input of null is the layer's own picture. */
 export type FilterInput = FilterNode | null;
-/** `built` caches the native filter, so a node used twice is evaluated once. */
+/** `built` holds the native filter while a graph is turned into one, so a node used twice is evaluated once. */
 export type FilterNode = { built?: unknown } & (
-  | { op: 'shader'; key: ShaderKey; uniforms: number[]; reach: number; inputs: FilterInput[] }
-  | { op: 'blur'; sigma: number; rect: Box | null; input: FilterInput }
+  | {
+      op: 'shader';
+      /** Steps compiled into one program, first to last. Their uniforms follow each other. */
+      keys: ShaderKey[];
+      uniforms: number[];
+      reach: number;
+      inputs: FilterInput[];
+      /**
+       * Nothing visible lies outside. Skia can't know that of a shader, and would
+       * run it (and the blur that follows) over a much larger, empty area.
+       */
+      bounds: Box | null;
+    }
+  | {
+      op: 'blur';
+      sigma: number;
+      /** Edge of an opaque picture, which is repeated outwards; null for one with transparency around it. */
+      rect: Box | null;
+      input: FilterInput;
+    }
   | { op: 'shadow'; dx: number; dy: number; sigma: number; color: SkColor; input: FilterInput }
   | { op: 'blend'; mode: SkBlendMode; back: FilterInput; front: FilterInput }
   | { op: 'picture'; picture: SkPicture; box: Box }
@@ -44,6 +62,8 @@ export type EffectContext = {
   k: number;
   /** Content rectangle, raster space. */
   box: Box;
+  /** Everything the content may paint on, raster space. */
+  ink: Box;
   /** The content is a solid rectangle (video, photo, a finished frame), so blurs keep its edge. */
   opaque: boolean;
   /** Nothing outside `box` can be seen: the content fills the frame. */
@@ -61,9 +81,70 @@ const POINTWISE: Partial<Record<ShaderKey, true>> = {
   tint: true,
 };
 
-export function shaderNode(key: ShaderKey, uniforms: number[], reach: number, inputs: FilterInput[]): FilterNode {
+type ShaderStep = Extract<FilterNode, { op: 'shader' }>;
+
+/** Longest chain of steps in one program. */
+const MAX_CHAIN = 6;
+
+export function shaderNode(key: ShaderKey, uniforms: number[], reach: number, inputs: FilterInput[]): ShaderStep {
   'worklet';
-  return { op: 'shader', key, uniforms, reach, inputs };
+  const input = inputs.length === 1 ? inputs[0]! : null;
+  if (input && POINTWISE[key] && input.op === 'shader' && input.keys.length < MAX_CHAIN) {
+    // Reads its own pixel only: one more step in the program before it, instead of one more pass.
+    return {
+      op: 'shader',
+      keys: input.keys.concat(key),
+      uniforms: input.uniforms.concat(uniforms),
+      reach: input.reach,
+      inputs: input.inputs,
+      bounds: null,
+    };
+  }
+  return { op: 'shader', keys: [key], uniforms, reach, inputs, bounds: null };
+}
+
+/** `box` grown by `by`, with some room, so that a layer moving by less than a pixel keeps its filter. */
+function roomy(box: Box, by: number): Box {
+  'worklet';
+  return [
+    Math.floor((box[0] - by) / 8) * 8, Math.floor((box[1] - by) / 8) * 8,
+    Math.ceil((box[2] + by) / 8) * 8, Math.ceil((box[3] + by) / 8) * 8,
+  ];
+}
+
+/** The same node, telling Skia where its picture ends. */
+function bounded(node: FilterInput, bounds: Box): FilterInput {
+  'worklet';
+  if (node && node.op === 'shader') node.bounds = bounds;
+  return node;
+}
+
+/** Do two graphs give the same picture? */
+export function sameGraph(a: FilterInput, b: FilterInput): boolean {
+  'worklet';
+  if (a === b) return true;
+  if (!a || !b || a.op !== b.op) return false;
+  if (a.op === 'shader' && b.op === 'shader') {
+    if (a.reach !== b.reach || a.keys.length !== b.keys.length || a.inputs.length !== b.inputs.length) return false;
+    if (a.uniforms.length !== b.uniforms.length || (a.bounds === null) !== (b.bounds === null)) return false;
+    for (let i = 0; i < a.uniforms.length; i++) if (a.uniforms[i] !== b.uniforms[i]) return false;
+    for (let i = 0; i < a.keys.length; i++) if (a.keys[i] !== b.keys[i]) return false;
+    if (a.bounds && b.bounds) for (let i = 0; i < 4; i++) if (a.bounds[i] !== b.bounds[i]) return false;
+    for (let i = 0; i < a.inputs.length; i++) if (!sameGraph(a.inputs[i]!, b.inputs[i]!)) return false;
+    return true;
+  }
+  if (a.op === 'blur' && b.op === 'blur') {
+    if (a.sigma !== b.sigma || (a.rect === null) !== (b.rect === null)) return false;
+    if (a.rect && b.rect) for (let i = 0; i < 4; i++) if (a.rect[i] !== b.rect[i]) return false;
+    return sameGraph(a.input, b.input);
+  }
+  if (a.op === 'shadow' && b.op === 'shadow') {
+    if (a.dx !== b.dx || a.dy !== b.dy || a.sigma !== b.sigma) return false;
+    for (let i = 0; i < 4; i++) if (a.color[i] !== b.color[i]) return false;
+    return sameGraph(a.input, b.input);
+  }
+  if (a.op === 'blend' && b.op === 'blend') return a.mode === b.mode && sameGraph(a.back, b.back) && sameGraph(a.front, b.front);
+  return a.op === 'picture' && b.op === 'picture' && a.picture === b.picture;
 }
 
 function num(params: ResolvedEffect['params'], key: string, fallback: number): number {
@@ -107,7 +188,7 @@ function farthest(box: Box, x: number, y: number): number {
 
 export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): EffectGraph {
   'worklet';
-  const { k, box, time } = ctx;
+  const { k, box, ink, time } = ctx;
   const w = box[2] - box[0];
   const h = box[3] - box[1];
   const cx = (box[0] + box[2]) / 2;
@@ -115,6 +196,8 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
   let node: FilterInput = null;
   let spread = 0;
   let opaque = ctx.opaque;
+  /** The frame is full of picture right up to its edges, so nothing can show around it. */
+  let full = ctx.opaque && ctx.fills;
   let pointwise = true;
   let taps = 1;
   let jumps = false;
@@ -131,7 +214,7 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
       case 'gaussianBlur': {
         const sigma = (num(p, 'radius', 0) * k) / 2;
         if (sigma < 0.15) break;
-        next = { op: 'blur', sigma, rect, input: node };
+        next = { op: 'blur', sigma, rect, input: rect ? node : bounded(node, roomy(ink, spread + 1)) };
         if (!opaque) spread += sigma * 3;
         passes = true;
         break;
@@ -188,7 +271,9 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
         const threshold = num(p, 'threshold', 0) / 100;
         // Light may spill over the edge of a picture that doesn't fill the frame.
         const keep = ctx.fills ? rect : null;
+        // Bounded, both blurs ask for the same area of it, and Skia works it out only once.
         const bright = shaderNode('glowSource', [threshold, 0, 0, 0, tint[0], tint[1], tint[2], 0], 0, [node]);
+        bright.bounds = opaque ? box : roomy(ink, spread + 1);
         const wide: FilterNode = sigma < 0.15 ? bright : { op: 'blur', sigma, rect: keep, input: bright };
         const tight: FilterNode = sigma < 0.6 ? bright : { op: 'blur', sigma: sigma * 0.25, rect: keep, input: bright };
         next = shaderNode('glowMix', [intensity, 0, 0, 0], 0, [node, wide, tight]);
@@ -215,7 +300,7 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
       }
       case 'dropShadow': {
         const opacity = num(p, 'opacity', 0) / 100;
-        if (opacity <= 0 || (opaque && ctx.fills)) break;
+        if (opacity <= 0 || (opaque && full)) break;
         const d = num(p, 'distance', 0) * k;
         const a = (num(p, 'angle', 0) * Math.PI) / 180;
         const sigma = (num(p, 'blur', 0) * k) / 2;
@@ -225,7 +310,7 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
           dy: Math.sin(a) * d,
           sigma: sigma < 0.05 ? 0 : sigma,
           color: hexColor(str(p, 'color', '#000000'), Math.min(1, opacity)),
-          input: node,
+          input: bounded(node, roomy(ink, spread + 1)),
         };
         spread += d + sigma * 3;
         opaque = false;
@@ -235,7 +320,7 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
       case 'border': {
         const width = num(p, 'width', 0) * k;
         const c = parseColor(str(p, 'color', '#FFFFFF'));
-        if (width < 0.05 || c[3] <= 0 || (opaque && ctx.fills)) break;
+        if (width < 0.05 || c[3] <= 0 || (opaque && full)) break;
         let grown = node;
         const steps = growSteps(width);
         for (let s = 0; s < steps.length; s++) {
@@ -263,6 +348,8 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
           0,
           [node],
         );
+        // What is left has an outline of its own.
+        full = false;
         break;
       }
       case 'colorAdjust': {
@@ -354,9 +441,10 @@ export function buildEffects(effects: ResolvedEffect[], ctx: EffectContext): Eff
       taps = 99;
       pointwise = false;
     } else {
-      taps = Math.min(99, taps * SHADERS[next.key].taps);
-      if (!POINTWISE[next.key]) pointwise = false;
-      if (next.key === 'pixelate' || next.key === 'glitch') jumps = true;
+      const last = next.keys[next.keys.length - 1]!;
+      taps = Math.min(99, taps * SHADERS[last].taps);
+      if (!POINTWISE[last]) pointwise = false;
+      if (last === 'pixelate' || last === 'glitch') jumps = true;
     }
   }
   return { node, spread, pointwise, taps, jumps };

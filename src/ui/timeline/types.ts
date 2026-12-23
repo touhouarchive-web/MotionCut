@@ -228,6 +228,11 @@ export type ClipBarProps = {
    * else runs the default: moveLayer(id, start, trackId of the accepted row).
    */
   onDrop?: (info: ClipDragInfo) => boolean | void;
+  /**
+   * Commits a trim instead of `trimLayer`, inside the already open gesture. The neighbours on the
+   * track are no limit then: this makes room for the clip where it meets one.
+   */
+  onTrim?: (layerId: ID, edge: 'start' | 'end', time: number) => void;
   /** After every drag or trim, committed or cancelled. */
   onDragEnd?: (layerId: ID) => void;
   testID?: string;

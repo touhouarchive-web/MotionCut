@@ -6,7 +6,7 @@ import type { TimelineRefs } from './refs';
 import type { ClipBarProps, ClipDragInfo, DragMode, TimelineContextValue } from './types';
 import type { WindowStore } from './windowStore';
 
-export type DragHandlers = Pick<ClipBarProps, 'onDragStart' | 'onDragMove' | 'onDrop' | 'onDragEnd'>;
+export type DragHandlers = Pick<ClipBarProps, 'onDragStart' | 'onDragMove' | 'onDrop' | 'onTrim' | 'onDragEnd'>;
 export type DragResult = {
   mode: Exclude<DragMode, 'none' | 'keyframe'>;
   /** New time of the dragged edge, or the new start. */

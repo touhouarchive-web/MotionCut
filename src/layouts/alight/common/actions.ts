@@ -10,11 +10,12 @@ import { useHistoryStore } from '@/engine/historyStore';
 import type { StylePart } from '@/engine/storeTypes';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { confirm, haptics, promptText, toast } from '@/ui';
+import { trimLimits } from '@/ui/timeline/trim';
 
 import { dropTarget } from '../LayerStack/stackModel';
 import { planDrop, storylineIds } from '../LayerStack/storyline';
 import { usePresetStore } from '../presets/presetStore';
-import { partsOf, type StylePreset } from '../presets/stylePresets';
+import { hasPart, partsOf, type StylePreset } from '../presets/stylePresets';
 import { useAlightUi } from '../state/alightUi';
 import { getComp, getLayer, getProject, getStackIds, getTrackOf } from './project';
 import { cutOutBy, isPrimary, layerTitle } from './layerInfo';
@@ -79,16 +80,50 @@ export function splitAt(ids: ID[], time: number): void {
   haptics.impact();
 }
 
+/**
+ * Trims one layer. Every layer has a row of its own here, so another one that happens to share its
+ * track is no limit: a layer that grows over it gets its own track, in the same place of the stack.
+ */
+export function trimFree(id: ID, edge: 'start' | 'end', wanted: number): void {
+  const old = getLayer(id);
+  const project = getProject();
+  if (!old || !project) return;
+  // As far as its media goes.
+  const assetDuration = 'assetId' in old ? (project.assets[old.assetId]?.duration ?? 0) : 0;
+  const { min, max } = trimLimits(old, { assetDuration, fps: project.fps, magnetic: false, previousEnd: 0, nextStart: Infinity })[edge];
+  const time = Math.min(max, Math.max(min, wanted));
+  store().trimLayer(id, edge, time);
+  const layer = getLayer(id);
+  if (!layer || isPrimary(getTrackOf(layer))) return;
+  const at = edge === 'start' ? layer.start : layer.start + layer.duration;
+  if (Math.abs(time - at) < frame() / 2) return;
+  const wall = Object.values(getComp()?.layers ?? {}).find(
+    (l) => l.id !== id && l.trackId === layer.trackId && Math.abs((edge === 'start' ? l.start + l.duration : l.start) - at) < frame() / 2,
+  );
+  if (!wall) return;
+  const order = getStackIds();
+  store().reorderLayer(id, wall.id, order.indexOf(id) < order.indexOf(wall.id) ? 'above' : 'below');
+  store().trimLayer(id, edge, time);
+}
+
+/** Puts that end of the layers at the playhead: it cuts them there, or makes them reach it. */
 export function trimTo(ids: ID[], edge: 'start' | 'end', time: number): void {
   const free = editable(ids);
   if (free.length === 0) return;
-  const targets = free.filter((id) => canSplit(getLayer(id), time));
+  const near = frame() / 2;
+  const targets = free.map(getLayer).filter((l): l is Layer => {
+    if (!l) return false;
+    const end = l.start + l.duration;
+    return edge === 'start' ? time < end - near && Math.abs(time - l.start) > near : time > l.start + near && Math.abs(time - end) > near;
+  });
   if (targets.length === 0) {
-    toast(`Move the playhead inside the layer to trim its ${edge}`);
+    toast(edge === 'start' ? 'Move the playhead before the end of the layer, to where it should start' : 'Move the playhead after the start of the layer, to where it should end');
     return;
   }
-  asOneStep(() => targets.forEach((id) => store().trimLayer(id, edge, time)));
-  haptics.impact();
+  const before = getProject();
+  asOneStep(() => targets.forEach((l) => trimFree(l.id, edge, time)));
+  if (getProject() === before) toast('This clip has no more footage there');
+  else haptics.impact();
 }
 
 export function duplicate(ids: ID[]): void {
@@ -154,6 +189,7 @@ export function group(ids: ID[], mask: boolean): void {
   }
   const front = getStackIds().find((id) => free.includes(id));
   const maskLayer = getLayer(front);
+  const links = followers();
   const id = store().groupLayers(free, { mask, name: mask ? 'Mask group' : 'Group' });
   if (!id) {
     toast('These layers can’t be grouped', { kind: 'error' });
@@ -163,13 +199,28 @@ export function group(ids: ID[], mask: boolean): void {
   editor().select(id);
   haptics.success();
   // The dock of a plain group already offers to open it.
-  if (mask && maskLayer) toast(`${quoted(maskLayer)} now cuts out the rest of the group`);
+  if (cutLinks(links, id)) toast(LINKS_LOST, { action: undoAction });
+  else if (mask && maskLayer) toast(`${quoted(maskLayer)} now cuts out the rest of the group`);
 }
+
+/** Ids of all layers that follow another one, in every composition. */
+const followers = () =>
+  Object.values(getProject()?.comps ?? {}).flatMap((comp) => Object.values(comp.layers).filter((l) => l.parentId).map((l) => l.id));
+
+/** A group cuts the links that lead in or out of it, unless it can take them over as a whole. */
+function cutLinks(before: ID[], groupId: ID): boolean {
+  const now = new Set(followers());
+  const outside = getComp()?.layers ?? {};
+  const takenOver = outside[groupId]?.parentId != null;
+  return before.some((id) => !now.has(id) && !(takenOver && !outside[id]));
+}
+const LINKS_LOST = 'Layers inside the group and outside it no longer follow each other';
 
 export function precompose(ids: ID[]): void {
   const free = editable(ids);
   if (free.length === 0) return;
   const name = free.length === 1 ? layerTitle(getLayer(free[0])!) : 'Pre-comp';
+  const links = followers();
   const id = store().groupLayers(free, { name });
   if (!id) {
     toast('These layers can’t be pre-composed', { kind: 'error' });
@@ -178,7 +229,8 @@ export function precompose(ids: ID[]): void {
   useAlightUi.getState().setPicking(false);
   editor().select(id);
   haptics.success();
-  toast(`Pre-composed ${count(free.length)} into one`);
+  if (cutLinks(links, id)) toast(LINKS_LOST, { action: undoAction });
+  else toast(`Pre-composed ${count(free.length)} into one`);
 }
 
 export function ungroup(id: ID): void {
@@ -403,6 +455,12 @@ function placeOnCanvas(id: ID, time: number): number[] {
   return project && activeCompId ? layerMatrix(compileScene(project), activeCompId, id, time, null) : [];
 }
 
+/** A look was put on layers and nothing happened: they can't have it, or have it already. */
+function whyUnchanged(ids: ID[], parts: StylePart[]): string {
+  const fits = ids.some((id) => parts.some((part) => hasPart(getLayer(id)?.type ?? 'null', part)));
+  return fits ? 'It looks like that already' : 'This kind of layer can’t have that look';
+}
+
 /** Puts parts of the first copied layer's look onto the given layers. */
 export function pasteStyle(ids: ID[], parts: StylePart[]): void {
   const [from] = editor().clipboard;
@@ -411,7 +469,7 @@ export function pasteStyle(ids: ID[], parts: StylePart[]): void {
   const before = getProject();
   const here = Object.values(before?.comps ?? {}).some((comp) => comp.layers[from.id]);
   store().pasteStyle(free, !here && copied?.id === from.id ? copied.look : from, parts);
-  if (getProject() === before) toast('This kind of layer can’t take that style');
+  if (getProject() === before) toast(whyUnchanged(free, parts));
   else {
     haptics.tick();
     toast(`Style of ${quoted(from)} pasted`, { action: undoAction });
@@ -447,7 +505,7 @@ export function applyPreset(id: ID, preset: StylePreset): void {
   if (editable([id]).length === 0) return;
   const before = getProject();
   store().pasteStyle([id], preset.layer, preset.parts);
-  if (getProject() === before) toast('This kind of layer can’t take that preset');
+  if (getProject() === before) toast(whyUnchanged([id], preset.parts));
   else haptics.tick();
 }
 

@@ -147,8 +147,7 @@ function commit(layer: Layer, handlers: DragHandlers, result: DragResult, rows: 
   const store = useProjectStore.getState();
   store.beginGesture();
   try {
-    if (mode === 'trimStart') store.trimLayer(layer.id, 'start', time);
-    else if (mode === 'trimEnd') store.trimLayer(layer.id, 'end', time);
+    if (mode !== 'move') (handlers.onTrim ?? store.trimLayer)(layer.id, mode === 'trimStart' ? 'start' : 'end', time);
     else if (handlers.onDrop?.(info) !== true && !(sameTime && info.acceptedRowIndex === info.sourceRowIndex)) {
       store.moveLayer(layer.id, info.start, rows[info.acceptedRowIndex]?.trackId);
     }

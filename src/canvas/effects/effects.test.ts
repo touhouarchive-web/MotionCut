@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { EFFECTS, FILTER_PRESETS } from '@/engine/effectRegistry';
 import type { EffectType, ResolvedEffect, TransitionType } from '@/engine/types';
 import { FILTER_LOOKS, gradeUniforms } from '../colorMatrix';
-import { SHADERS } from '../shaders/sksl';
-import { buildEffects, growSteps } from './graph';
+import { programSource, SHADERS } from '../shaders/sksl';
+import type { ShaderKey } from '../shaders/sksl';
+import { buildEffects, growSteps, sameGraph } from './graph';
 import type { FilterInput } from './graph';
 import { invert3, mapBox, mul3, rasterScale } from './space';
 import type { Box, Mat3 } from './space';
@@ -12,7 +13,7 @@ import { pairMode, transitionSide } from './transitions';
 vi.mock('@shopify/react-native-skia', () => import('./fakeSkia'));
 
 const box: Box = [-540, -960, 540, 960];
-const context = { k: 1, box, opaque: false, fills: false, time: 1.23 };
+const context = { k: 1, box, ink: box, opaque: false, fills: false, time: 1.23 };
 
 function resolved(type: EffectType, overrides: Record<string, number | string> = {}): ResolvedEffect {
   const params: ResolvedEffect['params'] = {};
@@ -30,12 +31,28 @@ function walk(node: FilterInput, visit: (n: NonNullable<FilterInput>) => void): 
 
 describe('shaders', () => {
   it('follow the uniform and child conventions the backends rely on', () => {
-    for (const [key, { source, children }] of Object.entries(SHADERS)) {
-      const uniforms = [...source.matchAll(/uniform float4 (\w+);/g)].map((m) => m[1]);
-      expect(uniforms, key).toEqual(uniforms.map((_, i) => `u${i}`));
-      expect([...source.matchAll(/uniform (\w+)/g)].every((m) => m[1] === 'float4' || m[1] === 'shader'), key).toBe(true);
+    for (const key of Object.keys(SHADERS) as ShaderKey[]) {
+      const { body, uniforms, children } = SHADERS[key];
+      const used = new Set([...body.matchAll(/\bu(\d)\b/g)].map((m) => Number(m[1])));
+      expect([...used].every((u) => u < uniforms), key).toBe(true);
+      expect(body, key).not.toMatch(/\buniform\b/);
+      const source = programSource([key]);
       expect([...source.matchAll(/uniform shader (\w+);/g)].map((m) => m[1]), key).toEqual(['image', 'aux', 'mask'].slice(0, children));
+      expect(source, key).toContain(`uniform float4 u[${uniforms}];`);
+      expect(source, key).not.toMatch(/\bu\d\b/);
     }
+  });
+
+  it('combine into one program, each step reading the one before', () => {
+    const source = programSource(['glitch', 'vignette', 'grain', 'grain']);
+    const count = (what: string) => source.split(what).length - 1;
+    expect(count('float hash(')).toBe(1);
+    expect(count('float luma(')).toBe(1);
+    expect(count('half4 main(')).toBe(1);
+    expect(source).toContain(`uniform float4 u[${SHADERS.glitch.uniforms + SHADERS.vignette.uniforms + 2 * SHADERS.grain.uniforms}];`);
+    // Only the first step looks at the picture itself.
+    expect(source.lastIndexOf('image.eval(')).toBeLessThan(source.indexOf('half4 step1('));
+    expect(source.slice(source.indexOf('half4 main('))).toContain('step2(p)');
   });
 
   it('get as many uniforms and inputs as they declare, for every effect', () => {
@@ -46,11 +63,11 @@ describe('shaders', () => {
         expect(node, type).not.toBeNull();
         walk(node, (n) => {
           if (n.op !== 'shader') return;
-          const { source, children } = SHADERS[n.key];
-          expect(n.uniforms.length, n.key).toBe([...source.matchAll(/uniform float4/g)].length * 4);
-          expect(n.uniforms.every((u) => Number.isFinite(u)), n.key).toBe(true);
-          expect(n.inputs.length, n.key).toBe(children);
-          expect(Number.isFinite(n.reach) && n.reach >= 0, n.key).toBe(true);
+          const name = n.keys.join('+');
+          expect(n.uniforms.length, name).toBe(n.keys.reduce((sum, key) => sum + SHADERS[key].uniforms * 4, 0));
+          expect(n.uniforms.every((u) => Number.isFinite(u)), name).toBe(true);
+          expect(n.inputs.length, name).toBe(SHADERS[n.keys[0]!].children);
+          expect(Number.isFinite(n.reach) && n.reach >= 0, name).toBe(true);
         });
       }
     }
@@ -89,6 +106,32 @@ describe('buildEffects', () => {
       const at = (time: number) => JSON.stringify(buildEffects([resolved(type)], { ...context, time }).node);
       expect(at(1)).toBe(at(1));
       expect(at(1)).not.toBe(at(1.5));
+    }
+  });
+
+  it('puts colour effects into the step before them', () => {
+    const { node, taps } = buildEffects([resolved('chromaticAberration'), resolved('vignette'), resolved('grain')], context);
+    expect(node).toMatchObject({ op: 'shader', keys: ['chromaticAberration', 'vignette', 'grain'], inputs: [null] });
+    expect(taps).toBe(3);
+    expect(buildEffects([resolved('gaussianBlur'), resolved('vignette')], context).node).toMatchObject({
+      op: 'shader', keys: ['vignette'], inputs: [{ op: 'blur' }],
+    });
+  });
+
+  it('tells whether two graphs draw the same', () => {
+    const all = (Object.keys(EFFECTS) as EffectType[]).map((t) => resolved(t, t === 'colorAdjust' ? { hue: 30 } : {}));
+    const at = (effects: ResolvedEffect[], k = 1) => buildEffects(effects, { ...context, k }).node;
+    expect(sameGraph(at(all), at(all))).toBe(true);
+    expect(sameGraph(null, null)).toBe(true);
+    for (const e of all) {
+      expect(sameGraph(at([e]), at([e])), e.type).toBe(true);
+      expect(sameGraph(at([e]), null), e.type).toBe(false);
+      for (const p of EFFECTS[e.type].params) {
+        if (p.kind === 'color' || typeof p.default !== 'number') continue;
+        const other = { ...e, params: { ...e.params, [p.key]: p.default === p.max ? p.min : p.max } };
+        const node = at([other]);
+        if (JSON.stringify(node) !== JSON.stringify(at([e]))) expect(sameGraph(at([e]), node), `${e.type} ${p.key}`).toBe(false);
+      }
     }
   });
 

@@ -13,8 +13,10 @@ import { Skia } from '@shopify/react-native-skia';
 import type { SkCanvas, SkParagraph, SkTextStyle } from '@shopify/react-native-skia';
 import type { DrawLayer, TextAlign, TextStyle } from '@/engine/types';
 import type { FontMap } from './fonts';
+import { keptPaint, setFlat } from './layerCache';
+import type { LayerCache } from './layerCache';
 import { beginFrame, endFrame, hexColor, release, runtimeCache, takePaint, track } from './shaders/runtime';
-import { JOIN_ROUND, STYLE_STROKE } from './shaders/skConst';
+import { BM_SRC_OVER, JOIN_ROUND, STYLE_STROKE } from './shaders/skConst';
 
 /** A text style at one instant: animated values resolved to numbers and colours. */
 export type ResolvedTextStyle = {
@@ -51,6 +53,8 @@ export type TextLayout = {
   height: number;
   /** Used to drop the layouts nobody asked for lately. */
   tick: number;
+  /** Dropped: its paragraphs are released. */
+  gone: boolean;
 };
 
 function numberValue(v: unknown, fallback: number): number {
@@ -143,6 +147,7 @@ function dropOldLayouts(): void {
     // The current frame may still be using it.
     track(old.fill);
     if (old.stroke) track(old.stroke);
+    old.gone = true;
     delete entries[keys[i]!];
     cache.textCount--;
   }
@@ -194,11 +199,32 @@ export function layoutText(style: ResolvedTextStyle, fonts: FontMap): TextLayout
     width: textWidth + pad * 2,
     height: textHeight + pad * 2,
     tick: cache.tick,
+    gone: false,
   };
   entries[key] = made;
   cache.textCount++;
   dropOldLayouts();
   return made;
+}
+
+/** A layer's text as it is now, or null when it is too small to see. Nothing is even looked up while its values stay the same. */
+export function layerText(
+  text: TextStyle,
+  values: DrawLayer['values'],
+  fonts: FontMap,
+  cache: LayerCache,
+): { style: ResolvedTextStyle; layout: TextLayout } | null {
+  'worklet';
+  const last = cache.text;
+  if (last && last.values === values && last.fonts === fonts && !last.layout.gone) {
+    last.layout.tick = runtimeCache().tick;
+    return last;
+  }
+  const style = resolvedTextStyle(text, values);
+  if (!(style.fontSize > 0.1)) return null;
+  const layout = layoutText(style, fonts);
+  cache.text = { values, fonts, style, layout };
+  return cache.text;
 }
 
 /** Size of the text's box in layer px, as drawn. Works on the JS thread and in worklets. */
@@ -220,11 +246,11 @@ export function textBleed(style: ResolvedTextStyle): number {
 }
 
 /** Draws the text centred on (0, 0). */
-export function drawText(canvas: SkCanvas, style: ResolvedTextStyle, layout: TextLayout): void {
+export function drawText(canvas: SkCanvas, style: ResolvedTextStyle, layout: TextLayout, cache: LayerCache): void {
   'worklet';
   if (style.background.enabled) {
-    const paint = takePaint();
-    paint.setColor(hexColor(style.background.color));
+    cache.fill = cache.fill ?? keptPaint();
+    const paint = setFlat(cache.fill, style.background.color, 1, BM_SRC_OVER);
     const r = Math.max(0, Math.min(style.background.radius, layout.width / 2, layout.height / 2));
     const rect = { x: -layout.width / 2, y: -layout.height / 2, width: layout.width, height: layout.height };
     canvas.drawRRect({ rect, rx: r, ry: r }, paint);

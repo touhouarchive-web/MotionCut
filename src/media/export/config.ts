@@ -2,6 +2,7 @@
  * Output sizes, bitrates and the choice of encoder. Pure: the phone's answer to
  * "can you encode this?" is passed in.
  */
+import type { EncoderConfig } from '../native/encoderConfigs';
 import type { ExportSettings } from '../types';
 
 export const RESOLUTIONS = [480, 720, 1080, 1440, 2160];
@@ -78,14 +79,7 @@ export function estimateBytes(
   return Math.ceil((bits * Math.max(0, duration)) / 8);
 }
 
-export type EncoderConfig = {
-  encoderName: string;
-  hardwareAccelerated: boolean;
-  width: number;
-  height: number;
-  frameRate: number;
-  bitRate: number;
-};
+export type { EncoderConfig };
 
 export type EncoderChoice = {
   encoderName: string;
@@ -153,5 +147,25 @@ export function chooseEncoder(
       }
     }
   }
-  return null;
+  // Nothing fits our own rules. Rather than refuse, take what the phone offered, if it has the canvas's shape.
+  const shape = canvas.width / canvas.height;
+  const score = (c: EncoderConfig) => (c.hardwareAccelerated ? 1e9 : 0) + c.width * c.height;
+  let best: EncoderConfig | null = null;
+  for (const configs of cache.values()) {
+    for (const c of configs) {
+      if (Math.abs(c.width / c.height / shape - 1) > 0.02 || c.width % 2 || c.height % 2 || c.frameRate < 15) continue;
+      if (!best || score(c) > score(best)) best = c;
+    }
+  }
+  if (!best) return null;
+  const shortSide = Math.min(best.width, best.height);
+  const fps = Math.min(wantedFps, Math.floor(best.frameRate));
+  return {
+    encoderName: best.encoderName,
+    width: best.width,
+    height: best.height,
+    fps,
+    bitRate: best.bitRate,
+    message: changeMessage(settings.resolution, wantedFps, shortSide, fps),
+  };
 }

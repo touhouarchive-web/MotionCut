@@ -10,11 +10,13 @@ export type Call = { name: string; args: unknown[]; paint: Dict | null };
 export class FakeObject {
   static live = 0;
   gone = false;
+  static made = 0;
   constructor(
     public kind: string,
     public info: Dict = {},
   ) {
     FakeObject.live++;
+    FakeObject.made++;
   }
   dispose(): void {
     if (this.gone) throw new Error(`${this.kind} released twice`);
@@ -39,6 +41,7 @@ class FakePaint extends FakeObject {
   setBlendMode(m: number) { this.state.blend = m; }
   setShader(s: unknown) { use(s); this.state.shader = s; }
   setImageFilter(f: unknown) { use(f); this.state.filter = f; }
+  setMaskFilter(f: unknown) { use(f); this.state.maskFilter = f; }
   setColorFilter(f: unknown) { use(f); this.state.colorFilter = f; }
   setStyle(s: number) { this.state.style = s; }
   setStrokeWidth(w: number) { this.state.width = w; }
@@ -74,6 +77,8 @@ export class FakeCanvas {
   clipRect(...a: unknown[]) { this.log('clipRect', a); }
   clipPath(...a: unknown[]) { this.log('clipPath', a); }
   drawPaint(...a: unknown[]) { this.log('drawPaint', a); }
+  drawColor(...a: unknown[]) { this.log('drawColor', a); }
+  drawPicture(...a: unknown[]) { this.log('drawPicture', a); }
   drawRect(...a: unknown[]) { this.log('drawRect', a); }
   drawRRect(...a: unknown[]) { this.log('drawRRect', a); }
   drawPath(...a: unknown[]) { this.log('drawPath', a); }
@@ -150,13 +155,27 @@ export const Skia = {
     MakeOffset: make('offset'),
     MakeBlend: make('blend'),
     MakePicture: make('pictureFilter'),
+    MakeCrop: make('crop'),
   },
+  MaskFilter: { MakeBlur: make('maskBlur') },
   ColorFilter: { MakeLumaColorFilter: make('luma') },
   Shader: { MakeLinearGradient: make('linear'), MakeRadialGradient: make('radial') },
-  PictureRecorder: () =>
-    Object.assign(new FakeObject('recorder'), {
-      beginRecording: () => new FakeCanvas(),
-      finishRecordingAsPicture: () => new FakeObject('picture'),
-    }),
+  PictureRecorder: () => {
+    let canvas = new FakeCanvas();
+    return Object.assign(new FakeObject('recorder'), {
+      beginRecording: () => (canvas = new FakeCanvas()),
+      finishRecordingAsPicture: () => {
+        const picture = new FakeObject('picture', { calls: canvas.calls });
+        return Object.assign(picture, {
+          makeShader: (...args: unknown[]) => {
+            const box = args[4];
+            // Native code keeps a pointer to the rect, too.
+            if (!(box instanceof FakeObject)) throw new Error('makeShader needs a native rect');
+            return new FakeObject('pictureShader', { picture });
+          },
+        });
+      },
+    });
+  },
   ParagraphBuilder: { Make: paragraphBuilder },
 };

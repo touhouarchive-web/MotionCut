@@ -102,6 +102,9 @@ impl Store {
             p.set_shader(self.shaders[&id].clone());
         }
         p.set_image_filter(self.filter(&v["filter"]));
+        if let Some(sigma) = v["blur"].as_f64() {
+            p.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, sigma as f32, true));
+        }
         if v["luma"].as_bool() == Some(true) {
             p.set_color_filter(skia_safe::luma_color_filter::new());
         }
@@ -175,6 +178,17 @@ impl Store {
                     )
                 };
                 self.filters.insert(id, ImageFilter::wrap(made.cast()).expect("runtime filter"));
+            }
+            "crop" => {
+                let made = image_filters::crop(rect(&d["rect"]), tile(&d["tile"]), self.filter(&d["input"]));
+                self.filters.insert(id, made.unwrap());
+            }
+            "pictureShader" => {
+                let m = if d["matrix"].is_null() { None } else { Some(matrix(&d["matrix"])) };
+                let r = rect(&d["rect"]);
+                let filter = if d["filter"].as_u64() == Some(1) { FilterMode::Linear } else { FilterMode::Nearest };
+                let made = self.pictures[&d["picture"].as_u64().unwrap()].to_shader((tile(&d["tx"]), tile(&d["ty"])), filter, m.as_ref(), Some(&r));
+                self.shaders.insert(id, made);
             }
             "blur" => {
                 let s = f(&d["sigma"]);
@@ -288,6 +302,12 @@ impl Store {
                 }
                 "drawPaint" => {
                     canvas.draw_paint(&self.paint(&a[1]));
+                }
+                "drawColor" => {
+                    canvas.draw_color(color(&a[1]), None);
+                }
+                "drawPicture" => {
+                    canvas.draw_picture(&self.pictures[&a[1].as_u64().unwrap()], None, None);
                 }
                 "drawRect" => {
                     canvas.draw_rect(rect(&a[1]), &self.paint(&a[2]));

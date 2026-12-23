@@ -74,6 +74,7 @@ function Bar({
   onDragStart,
   onDragMove,
   onDrop,
+  onTrim,
   onDragEnd,
   testID,
 }: ClipBarProps) {
@@ -95,8 +96,8 @@ function Bar({
   const canPress = onLongPress !== undefined;
 
   const handlers = useMemo<DragHandlers>(
-    () => ({ onDragStart, onDragMove, onDrop, onDragEnd }),
-    [onDragStart, onDragMove, onDrop, onDragEnd],
+    () => ({ onDragStart, onDragMove, onDrop, onTrim, onDragEnd }),
+    [onDragStart, onDragMove, onDrop, onTrim, onDragEnd],
   );
   const press = useCallback(() => {
     if (onPress) onPress(layer);
@@ -218,15 +219,19 @@ function Bar({
   // ── Look ──
   /** The selected bar lies above its neighbours, or they would cover its handles. */
   const level = selected ? 2 : 1;
+  const showHandles = selected && trimmable && !locked;
+  const handleKind = handleStyle ?? look.handles;
+  // Solid handles are one piece with the bar's outline.
+  const seam = showHandles && handleKind === 'solid' ? 0 : SEAM;
   const body = useAnimatedStyle(() => {
     if (isInitialRun()) {
       const right = (toEnd ? duration : seenTo) * layoutPps;
-      return { width: Math.max(3, right - bodyLeft.value - SEAM), transform: [{ translateX: bodyLeft.value }] };
+      return { width: Math.max(3, right - bodyLeft.value - seam), transform: [{ translateX: bodyLeft.value }] };
     }
     const shrunk = ghostId.value === id ? compact.value : 0;
     const drawn = toEnd ? width.value : Math.min(width.value, seenTo * pps.value + contentShift.value);
     const right = drawn + (width.value - drawn) * shrunk;
-    return { width: Math.max(3, right - bodyLeft.value - SEAM), transform: [{ translateX: bodyLeft.value }] };
+    return { width: Math.max(3, right - bodyLeft.value - seam), transform: [{ translateX: bodyLeft.value }] };
   });
   const content = useAnimatedStyle(() => ({ transform: [{ translateX: contentShift.value - bodyLeft.value }] }));
   const wrapper = useAnimatedStyle(() => ({
@@ -254,13 +259,11 @@ function Bar({
     const at = Math.max(from + CAPTION_INSET, (from + to - captionWidth.value) / 2);
     return { transform: [{ translateX: at - bodyLeft.value }] };
   });
-  const showHandles = selected && trimmable && !locked;
   const outlined = selected && (look.outline === 'always' || !showHandles);
   const frame = useAnimatedStyle(() => ({ opacity: outlined || (!isInitialRun() && lifted.value) ? 1 : 0 }));
 
   const tint = color ?? clipColor(type, theme);
   const frameColor = selectedColor ?? look.outlineColor ?? theme.accent;
-  const handleKind = handleStyle ?? look.handles;
   // Solid handles continue the outline, so the bar has no corners of its own between them.
   const corner = showHandles && handleKind === 'solid' ? 0 : radius;
   const name = !showLabel ? null : label === undefined ? clipLabel(layer) : label;
@@ -268,7 +271,7 @@ function Bar({
   // Film strips and waveforms are too busy to read a name on.
   const backed = type === 'video' || type === 'image' || type === 'audio';
   // Diamonds along the bottom edge: the caption moves up to make room for them.
-  const raisedCaption = height >= 48 || (look.diamonds === 'bottom' && layerKeyframeTimes(layer).length > 0);
+  const raisedCaption = height >= 44 || (look.diamonds === 'bottom' && layerKeyframeTimes(layer).length > 0);
 
   const onAccessibilityAction = useCallback(
     (e: AccessibilityActionEvent) => {
@@ -397,11 +400,12 @@ function Handles({
   snap: boolean;
   handlers: DragHandlers;
 }) {
+  const free = rest.handlers.onTrim !== undefined;
   const { fps, assetDuration, previousEnd, nextStart } = useProjectStore(
     useShallow((s) => {
       const around = { previousEnd: 0, nextStart: Infinity };
       for (const other of Object.values(activeComp(s)?.layers ?? {})) {
-        if (other.trackId !== layer.trackId || other.id === layer.id) continue;
+        if (free || other.trackId !== layer.trackId || other.id === layer.id) continue;
         const end = other.start + other.duration;
         if (other.start < layer.start) around.previousEnd = Math.max(around.previousEnd, end);
         else around.nextStart = Math.min(around.nextStart, other.start);

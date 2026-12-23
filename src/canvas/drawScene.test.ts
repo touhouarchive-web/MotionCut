@@ -25,6 +25,7 @@ function stage() {
   root.height = H;
   const frames: FrameMap = {};
   const images: ImageMap = {};
+  const fonts = { provider: {} } as FontMap;
   let n = 0;
   const media = (kind: 'video' | 'image', width: number, height: number): MediaAsset => {
     const asset: MediaAsset = {
@@ -59,11 +60,11 @@ function stage() {
     layer.text.content = content;
     return add(layer);
   };
-  const draw = (time = 0.5, scale = 0.5) => {
+  const draw = (time = 0.5, scale = 0.5, options: { quality?: number; keepPixels?: number } = {}) => {
     const canvas = new FakeCanvas();
     drawScene({
       canvas: canvas as unknown as SkCanvas, scene: compileScene({ ...project }), compId: root.id, time,
-      width: W * scale, height: H * scale, frames, images, fonts: { provider: {} } as FontMap, overrides: null,
+      width: W * scale, height: H * scale, frames, images, fonts, overrides: null, ...options,
     });
     expect(canvas.depth).toBe(1);
     return canvas;
@@ -80,33 +81,34 @@ const effect = (type: EffectType, params: Record<string, number> = {}) => {
 describe('drawScene', () => {
   beforeEach(() => {
     delete (globalThis as { __motionCutCanvas?: unknown }).__motionCutCanvas;
+    delete (globalThis as { __motionCutLayers?: unknown }).__motionCutLayers;
   });
 
   it('draws a plain video with one call and no layer', () => {
     const s = stage();
     s.video();
-    expect(s.draw().drawn()).toEqual(['drawPaint', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
   });
 
   it('merges colour effects into that one draw', () => {
     const s = stage();
     s.video().effects = [effect('colorAdjust', { contrast: 30 }), effect('vignette'), effect('grain')];
     const canvas = s.draw();
-    expect(canvas.drawn()).toEqual(['drawPaint', 'drawRect']);
+    expect(canvas.drawn()).toEqual(['drawColor', 'drawRect']);
     expect(canvas.calls.find((c) => c.name === 'drawRect')!.paint!.shader).toBeTruthy();
   });
 
   it('skips effects that change nothing', () => {
     const s = stage();
     s.video().effects = [effect('colorAdjust'), effect('gaussianBlur', { radius: 0 }), effect('mosaicTile', { columns: 1, rows: 1 })];
-    expect(s.draw().drawn()).toEqual(['drawPaint', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
   });
 
   it('uses one filtered layer for a blur', () => {
     const s = stage();
     s.video().effects = [effect('gaussianBlur', { radius: 40 }), effect('colorAdjust', { contrast: 30 })];
     const canvas = s.draw();
-    expect(canvas.drawn()).toEqual(['drawPaint', 'saveLayer', 'drawImageRectOptions']);
+    expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions']);
     expect(canvas.calls.find((c) => c.name === 'saveLayer')!.paint!.filter).toBeTruthy();
   });
 
@@ -115,7 +117,7 @@ describe('drawScene', () => {
     const layer = s.video();
     layer.effects = [effect('glow')];
     delete s.frames[layer.id];
-    expect(s.draw().drawn()).toEqual(['drawPaint']);
+    expect(s.draw().drawn()).toEqual(['drawColor']);
   });
 
   it('finds nested frames by full path and by the last group', () => {
@@ -126,7 +128,7 @@ describe('drawScene', () => {
     const layer = s.video(comp, undefined, `${group.id}/`);
     expect(s.draw().drawn()).toContain('drawImageRectOptions');
     delete s.frames[`${group.id}/${layer.id}`];
-    expect(s.draw().drawn()).toEqual(['drawPaint']);
+    expect(s.draw().drawn()).toEqual(['drawColor']);
   });
 
   it('never draws a matte source on its own, visible or hidden', () => {
@@ -137,7 +139,7 @@ describe('drawScene', () => {
       source.visible = visible;
       picture.matte = { layerId: source.id, mode: 'alpha' };
       const canvas = s.draw();
-      expect(canvas.drawn()).toEqual(['drawPaint', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'paragraph']);
+      expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'paragraph']);
       expect(canvas.calls.filter((c) => c.name === 'saveLayer')[1]!.paint!.blend).toBe(DST_IN);
     }
   });
@@ -148,7 +150,7 @@ describe('drawScene', () => {
     const source = s.text('matte');
     picture.matte = { layerId: source.id, mode: 'alpha' };
     picture.start = 2;
-    expect(s.draw().drawn()).toEqual(['drawPaint', 'paragraph']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'paragraph']);
   });
 
   it('hides a layer whose matte is gone for now, and shows it with an inverted one', () => {
@@ -157,9 +159,9 @@ describe('drawScene', () => {
     const source = s.text('matte');
     source.start = 2;
     picture.matte = { layerId: source.id, mode: 'luma' };
-    expect(s.draw().drawn()).toEqual(['drawPaint']);
+    expect(s.draw().drawn()).toEqual(['drawColor']);
     s.root.layers = { ...s.root.layers, [picture.id]: { ...picture, matte: { layerId: source.id, mode: 'lumaInverted' } } };
-    expect(s.draw().drawn()).toEqual(['drawPaint', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
   });
 
   it('survives mattes that point at each other', () => {
@@ -176,8 +178,8 @@ describe('drawScene', () => {
     s.image();
     (s.add(createSpecialLayer('adjustment')) as Layer).effects = [effect('gaussianBlur')];
     s.text('above');
-    const names = s.draw().calls.map((c) => c.name).filter((n) => /^(saveLayer|restore|drawPaint|drawImage.*|paragraph)$/.test(n));
-    expect(names.slice(0, 3)).toEqual(['saveLayer', 'drawPaint', 'drawImageRectOptions']);
+    const names = s.draw().calls.map((c) => c.name).filter((n) => /^(saveLayer|restore|drawColor|drawImage.*|paragraph)$/.test(n));
+    expect(names.slice(0, 3)).toEqual(['saveLayer', 'drawColor', 'drawImageRectOptions']);
     expect(names.indexOf('restore')).toBeLessThan(names.indexOf('paragraph'));
   });
 
@@ -185,7 +187,7 @@ describe('drawScene', () => {
     const s = stage();
     s.image();
     for (let i = 0; i < 2; i++) (s.add(createSpecialLayer('adjustment')) as Layer).effects = [effect('gaussianBlur')];
-    expect(s.draw().drawn()).toEqual(['saveLayer', 'saveLayer', 'drawPaint', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['saveLayer', 'saveLayer', 'drawColor', 'drawImageRectOptions']);
   });
 
   it('adds the two sides of a dissolve to full strength in a layer of their own', () => {
@@ -196,7 +198,7 @@ describe('drawScene', () => {
     const b = s.video(s.root, a.trackId);
     b.start = 2;
     const canvas = s.draw(1.75);
-    expect(canvas.drawn()).toEqual(['drawPaint', 'saveLayer', 'drawImageRectOptions', 'drawImageRectOptions']);
+    expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'drawImageRectOptions']);
     const [out, into] = canvas.calls.filter((c) => c.name === 'drawImageRectOptions');
     expect((out!.paint!.alpha as number) + (into!.paint!.alpha as number)).toBeCloseTo(1);
     expect(into!.paint!.blend).toBe(PLUS);
@@ -219,11 +221,11 @@ describe('drawScene', () => {
     const layer = s.image();
     const mask = createMask('ellipse', { width: W, height: H });
     layer.masks = [mask];
-    expect(s.draw().drawn()).toEqual(['drawPaint', 'drawImageRectOptions']);
+    expect(s.draw().drawn()).toEqual(['drawColor', 'drawImageRectOptions']);
     const t = stage();
     const soft = t.image();
     soft.masks = [{ ...mask, feather: { value: 50, keyframes: [] } }];
-    expect(t.draw().drawn()).toEqual(['drawPaint', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'drawPath']);
+    expect(t.draw().drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'drawPath']);
   });
 
   it('draws nothing for hidden, empty or off-screen layers', () => {
@@ -232,7 +234,131 @@ describe('drawScene', () => {
     s.image().transform.x.value = 5000;
     s.image().transform.scaleX.value = 0;
     s.text('   ');
-    expect(s.draw().drawn()).toEqual(['drawPaint']);
+    expect(s.draw().drawn()).toEqual(['drawColor']);
+  });
+
+  const SHOWN = { keepPixels: 1 };
+  /** Everything a frame draws, recorded pictures played. */
+  const flat = (canvas: FakeCanvas): string[] =>
+    canvas.calls.flatMap((c) =>
+      c.name === 'drawPicture' ? ((c.args[0] as FakeObject).info.calls as { name: string }[]).map((x) => x.name) : [c.name],
+    );
+
+  it('records a layer at rest once, and then replays it with a single call', () => {
+    const s = stage();
+    s.video();
+    s.text('title').text.background.enabled = true;
+    const shape = s.add(createShapeLayer('star'));
+    shape.stroke.enabled = true;
+    const first = s.draw(0.5);
+    const second = s.draw(0.6);
+    const third = s.draw(0.7);
+    expect(third.drawn()).toEqual(['drawColor', 'drawImageRectOptions', 'drawPicture', 'drawPicture']);
+    const drawing = (names: string[]) => names.filter((n) => n.startsWith('draw') || n === 'paragraph');
+    expect(drawing(flat(third))).toEqual(drawing(flat(first)));
+    const pictures = (c: FakeCanvas) => c.calls.filter((x) => x.name === 'drawPicture').map((x) => x.args[0]);
+    expect(pictures(third)).toEqual(pictures(second));
+  });
+
+  it('draws a layer again as soon as it moves, and when the picture has another size', () => {
+    const s = stage();
+    const layer = s.text('title');
+    layer.transform.x.keyframes = [
+      { id: 'a', time: 1, value: 0, easing: { type: 'linear' } },
+      { id: 'b', time: 2, value: 100, easing: { type: 'linear' } },
+    ];
+    s.draw(0.5);
+    expect(s.draw(0.6).drawn()).toEqual(['drawColor', 'drawPicture']);
+    expect(s.draw(1.5).drawn()).toEqual(['drawColor', 'paragraph']);
+    expect(s.draw(1.6).drawn()).toEqual(['drawColor', 'paragraph']);
+    s.draw(2.5);
+    expect(s.draw(2.6).drawn()).toEqual(['drawColor', 'drawPicture']);
+    expect(s.draw(2.7, 0.4).drawn()).toEqual(['drawColor', 'paragraph']);
+  });
+
+  it('keeps the pixels of a resting layer with a costly effect, but not of one that changes by itself', () => {
+    const s = stage();
+    s.text('glowing').effects = [effect('glow')];
+    s.text('noisy').effects = [effect('glow'), effect('grain')];
+    expect(s.draw(0.5, 0.5, SHOWN).drawn()).toEqual(['drawColor', 'saveLayer', 'paragraph', 'saveLayer', 'paragraph']);
+    s.draw(0.6, 0.5, SHOWN);
+    const canvas = s.draw(0.7, 0.5, SHOWN);
+    expect(canvas.drawn()).toEqual(['drawColor', 'drawRect', 'saveLayer', 'paragraph']);
+    expect((canvas.calls.find((c) => c.name === 'drawRect')!.paint!.shader as FakeObject).kind).toBe('pictureShader');
+    // Without a fixed scale (an export, a pinch) the effect runs every time.
+    s.draw(0.8);
+    expect(s.draw(0.9).drawn()).toEqual(['drawColor', 'drawPicture', 'saveLayer', 'paragraph']);
+  });
+
+  it('keeps the pixels of a feathered mask on a video', () => {
+    const s = stage();
+    const layer = s.video();
+    layer.masks = [{ ...createMask('ellipse', { width: W, height: H }), feather: { value: 50, keyframes: [] } }];
+    const first = s.draw(0.5, 0.5, SHOWN);
+    expect(first.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'saveLayer', 'drawPath']);
+    s.draw(0.6, 0.5, SHOWN);
+    const canvas = s.draw(0.7, 0.5, SHOWN);
+    expect(canvas.drawn()).toEqual(['drawColor', 'saveLayer', 'drawImageRectOptions', 'drawRect']);
+    expect(canvas.calls.find((c) => c.name === 'drawRect')!.paint!.blend).toBe(DST_IN);
+    expect(s.draw(0.8).drawn()).toEqual(first.drawn());
+  });
+
+  it('computes costly effects at a lower resolution when asked to, and nothing else', () => {
+    const s = stage();
+    s.video().effects = [effect('colorAdjust', { contrast: 30 })];
+    s.text('plain');
+    const glowing = s.text('glowing');
+    glowing.effects = [effect('glow')];
+    glowing.transform.rotation.keyframes = [
+      { id: 'a', time: 0, value: 0, easing: { type: 'linear' } },
+      { id: 'b', time: 3, value: 90, easing: { type: 'linear' } },
+    ];
+    const scales = (canvas: FakeCanvas) => {
+      const after = canvas.calls.slice(canvas.calls.findIndex((c) => c.name === 'saveLayer'));
+      return (after.find((c) => c.name === 'concat')!.args[0] as number[])[0]!;
+    };
+    const full = s.draw(0.5, 0.5);
+    const half = s.draw(0.5, 0.5, { quality: 0.5 });
+    expect(scales(half)).toBeCloseTo(scales(full) / 2);
+    const before = (c: FakeCanvas) => c.calls.slice(0, c.calls.findIndex((x) => x.name === 'saveLayer') - 3).map((x) => x.name).filter((n) => n.startsWith('draw'));
+    expect(before(half)[1]).toBe('drawRect');
+  });
+
+  it('makes nothing new for frames in which nothing changes', () => {
+    const s = stage();
+    s.image().effects = [effect('glow'), effect('border')];
+    const masked = s.image();
+    masked.masks = [{ ...createMask('ellipse', { width: W, height: H }), feather: { value: 30, keyframes: [] } }];
+    s.text('title').effects = [effect('dropShadow')];
+    (s.add(createSpecialLayer('adjustment')) as Layer).effects = [effect('gaussianBlur')];
+    for (let i = 0; i < 4; i++) s.draw(0.5 + i / 30, 0.5, SHOWN);
+    const made = FakeObject.made;
+    const live = FakeObject.live;
+    for (let i = 4; i < 40; i++) s.draw(0.5 + i / 30, 0.5, SHOWN);
+    expect(FakeObject.made).toBe(made);
+    expect(FakeObject.live).toBe(live);
+  });
+
+  it('lets go of everything a layer kept once it is gone', () => {
+    const s = stage();
+    const clock = vi.spyOn(Date, 'now');
+    let now = 1e6;
+    clock.mockImplementation(() => now);
+    s.video();
+    for (let i = 0; i < 3; i++) s.draw(0.5 + i / 30, 0.5, SHOWN);
+    const bare = FakeObject.live;
+    const shape = s.add(createShapeLayer('star'));
+    shape.fill.type = 'radial';
+    shape.effects = [effect('glow')];
+    s.root.layers = { ...s.root.layers };
+    for (let i = 0; i < 3; i++) s.draw(0.5 + i / 30, 0.5, SHOWN);
+    expect(FakeObject.live).toBeGreaterThan(bare + 4);
+    s.root.layers = Object.fromEntries(Object.entries(s.root.layers).filter(([id]) => id !== shape.id));
+    now += 10000;
+    s.draw(0.7, 0.5, SHOWN);
+    // Compiled programs and pooled paints stay: at most a handful.
+    expect(FakeObject.live).toBeLessThanOrEqual(bare + 8);
+    clock.mockRestore();
   });
 
   it('releases every native object it makes for a frame', () => {

@@ -18,6 +18,9 @@ export function asset(kind, width, height, rotation = 0) {
   return { id: next('asset'), kind, name: kind, uri: '', width, height, duration: 10, hasAudio: false, rotation, beats: null };
 }
 
+/** Extra arguments for every drawScene; set by --rest and --quality. */
+export const drawOptions = {};
+
 /** Sets animatable or plain fields by dotted path: set(layer, { 'transform.x': 10, blendMode: 'add' }). */
 export function set(target, values) {
   for (const key of Object.keys(values)) {
@@ -112,7 +115,7 @@ export class Lab {
   draw(canvas, width, height, fonts, overrides = null) {
     draw({
       canvas, scene: compileScene(this.project), compId: this.project.rootCompId, time: this.time,
-      width, height, frames: this.frames, images: this.images, fonts, overrides,
+      width, height, frames: this.frames, images: this.images, fonts, overrides, ...drawOptions,
     });
   }
 }

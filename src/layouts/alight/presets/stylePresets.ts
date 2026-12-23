@@ -25,27 +25,33 @@ export const ALL_PARTS: StylePart[] = STYLE_PARTS.map((p) => p.id);
 /** What a saved preset carries: the look, but not where the layer is. */
 const LOOK_PARTS: StylePart[] = ALL_PARTS.filter((p) => p !== 'transform' && p !== 'masks');
 
+/** Whether a kind of layer has this part at all. */
+export function hasPart(type: Layer['type'], part: StylePart): boolean {
+  switch (part) {
+    case 'fill':
+    case 'stroke':
+      return type === 'shape';
+    case 'text':
+      return type === 'text';
+    case 'animations':
+      return !['audio', 'null', 'camera', 'adjustment'].includes(type);
+    case 'effects':
+    case 'masks':
+    case 'blending':
+      return !['audio', 'null', 'camera'].includes(type);
+    case 'transform':
+      return type !== 'audio';
+  }
+}
+
 /** The parts a layer has something to give for. */
 export function partsOf(layer: Layer): StylePart[] {
-  const { animations } = layer;
+  const { animations, effects, masks } = layer;
   return ALL_PARTS.filter((part) => {
-    switch (part) {
-      case 'fill':
-      case 'stroke':
-        return layer.type === 'shape';
-      case 'text':
-        return layer.type === 'text';
-      case 'effects':
-        return layer.effects.length > 0;
-      case 'masks':
-        return layer.masks.length > 0;
-      case 'animations':
-        return animations.in !== null || animations.out !== null || animations.combo !== null;
-      case 'blending':
-        return !['audio', 'null', 'camera'].includes(layer.type);
-      case 'transform':
-        return layer.type !== 'audio';
-    }
+    if (part === 'effects') return effects.length > 0;
+    if (part === 'masks') return masks.length > 0;
+    if (part === 'animations') return animations.in !== null || animations.out !== null || animations.combo !== null;
+    return hasPart(layer.type, part);
   });
 }
 

@@ -11,12 +11,18 @@ import { Label, Wrap } from '../common/parts';
 import { ColorProp, Prop } from '../common/Prop';
 import type { RailTarget } from '../state/alightUi';
 
+/** A filter goes by the look that was picked for it. */
+export function effectName({ type, preset }: Effect): string {
+  const { label, presets } = EFFECTS[type];
+  return presets?.find((p) => p.id === preset && p.id !== 'none')?.label ?? label;
+}
+
 /** What the left rail acts on while an effect is open: all of its parameters. */
 export function effectTarget(effect: Effect): RailTarget {
-  const { label, params } = EFFECTS[effect.type];
+  const { params } = EFFECTS[effect.type];
   return {
     paths: params.map((p) => effectPath(effect.id, p.key)),
-    title: label,
+    title: effectName(effect),
     reset: Object.fromEntries(params.map((p) => [effectPath(effect.id, p.key), p.default])),
   };
 }
@@ -27,21 +33,6 @@ export function EffectParams({ layerId, effect }: { layerId: ID; effect: Effect 
   const def = EFFECTS[effect.type];
   return (
     <View style={{ gap: tokens.space.sm }}>
-      {def.presets ? (
-        <>
-          <Label>Look</Label>
-          <Wrap>
-            {def.presets.map((preset) => (
-              <Chip
-                key={preset.id}
-                label={preset.label}
-                selected={(effect.preset ?? 'none') === preset.id}
-                onPress={() => updateEffect(layerId, effect.id, { preset: preset.id })}
-              />
-            ))}
-          </Wrap>
-        </>
-      ) : null}
       {def.params.map((param) => (
         <Fragment key={param.key}>
           {param.kind === 'color' ? (
@@ -61,6 +52,21 @@ export function EffectParams({ layerId, effect }: { layerId: ID; effect: Effect 
           )}
         </Fragment>
       ))}
+      {def.presets ? (
+        <>
+          <Label>Look</Label>
+          <Wrap>
+            {def.presets.map((preset) => (
+              <Chip
+                key={preset.id}
+                label={preset.label}
+                selected={(effect.preset ?? 'none') === preset.id}
+                onPress={() => updateEffect(layerId, effect.id, { preset: preset.id })}
+              />
+            ))}
+          </Wrap>
+        </>
+      ) : null}
     </View>
   );
 }

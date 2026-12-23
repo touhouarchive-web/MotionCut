@@ -152,9 +152,9 @@ export const TrimHandle = memo(function TrimHandle({
     (e: AccessibilityActionEvent) => {
       const { project, trimLayer } = useProjectStore.getState();
       const step = (e.nativeEvent.actionName === 'increment' ? 1 : -1) / (project?.fps ?? 30);
-      trimLayer(id, edge, (atStart ? start : start + duration) + step);
+      (handlers.onTrim ?? trimLayer)(id, edge, (atStart ? start : start + duration) + step);
     },
-    [id, edge, atStart, start, duration],
+    [handlers, id, edge, atStart, start, duration],
   );
 
   const place = useAnimatedStyle(() => {

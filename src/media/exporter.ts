@@ -128,7 +128,7 @@ function pickEncoder(project: Project, settings: ExportSettings): EncoderChoice 
   if (!skiaVideo) throw new Error(`Video export is not available: ${skiaVideoLoadError() ?? 'the video engine did not load'}.`);
   const root = project.comps[project.rootCompId]!;
   const choice = chooseEncoder(root, settings, encoderConfigs);
-  if (!choice) throw new Error("This phone's video encoder doesn't support this canvas shape. Try another aspect ratio.");
+  if (!choice) throw new Error("No video encoder on this phone accepted this project. Copy the details below and send them to us, or try another resolution or aspect ratio.");
   return choice;
 }
 

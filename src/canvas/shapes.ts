@@ -1,9 +1,11 @@
 import { Skia } from '@shopify/react-native-skia';
-import type { BlendMode, SkCanvas, SkPaint } from '@shopify/react-native-skia';
+import type { BlendMode, SkCanvas, SkPaint, SkPath } from '@shopify/react-native-skia';
 import type { DrawLayer, ShapeLayer } from '@/engine/types';
 import type { Box } from './effects/space';
+import { keptPaint, setFlat, setPlacement } from './layerCache';
+import type { LayerCache } from './layerCache';
 import { shapePath } from './pathUtils';
-import { hexColor, takePaint, track } from './shaders/runtime';
+import { hexColor, release, track } from './shaders/runtime';
 import {
   CAP_BUTT,
   CAP_ROUND,
@@ -72,65 +74,91 @@ export function shapeBox(c: ShapeContent): Box {
   return [-c.width / 2 - out, -c.height / 2 - out, c.width / 2 + out, c.height / 2 + out];
 }
 
-function fillPaint(c: ShapeContent, paint: SkPaint, alpha: number): void {
+function fillPaint(c: ShapeContent, cache: LayerCache, alpha: number, blend: BlendMode): SkPaint {
   'worklet';
   const fill = c.layer.fill;
-  const color = str(c.values, 'fill.color', fill.color.value);
-  if (fill.type === 'solid') {
-    paint.setColor(hexColor(color, alpha));
-    return;
-  }
-  const colors = [hexColor(color), hexColor(str(c.values, 'fill.color2', fill.color2.value))];
-  if (alpha < 1) paint.setAlphaf(alpha);
+  const kept = cache.fill ?? keptPaint();
+  cache.fill = kept;
+  if (fill.type === 'solid') return setFlat(kept, str(c.values, 'fill.color', fill.color.value), alpha, blend);
+  setPlacement(kept, alpha, blend);
+  if (kept.values === c.values) return kept.paint;
+  kept.values = c.values;
+  const from = str(c.values, 'fill.color', fill.color.value);
+  const to = str(c.values, 'fill.color2', fill.color2.value);
+  const angle = num(c.values, 'fill.angle', fill.angle.value);
   const w = Math.max(1, c.width);
   const h = Math.max(1, c.height);
+  const look = `${from} ${to} ${angle} ${w} ${h}`;
+  if (kept.look === look) return kept.paint;
+  kept.look = look;
+  const colors = [hexColor(from), hexColor(to)];
   if (fill.type === 'linear') {
     // Like CSS: the line is long enough for the box's corners to get the pure colours.
-    const a = (num(c.values, 'fill.angle', fill.angle.value) * Math.PI) / 180;
+    const a = (angle * Math.PI) / 180;
     const x = Math.cos(a);
     const y = Math.sin(a);
     const half = (Math.abs(x) * w + Math.abs(y) * h) / 2;
-    paint.setShader(
+    kept.paint.setShader(
       track(Skia.Shader.MakeLinearGradient({ x: -x * half, y: -y * half }, { x: x * half, y: y * half }, colors, null, TILE_CLAMP)),
     );
-    return;
+    return kept.paint;
   }
   // A unit circle stretched to the box.
   const m = track(Skia.Matrix([w / 2, 0, 0, 0, h / 2, 0, 0, 0, 1]));
-  paint.setShader(track(Skia.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, colors, null, TILE_CLAMP, m)));
+  kept.paint.setShader(track(Skia.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, colors, null, TILE_CLAMP, m)));
+  return kept.paint;
+}
+
+function strokePaint(c: ShapeContent, cache: LayerCache, alpha: number, blend: BlendMode): SkPaint {
+  'worklet';
+  const stroke = c.layer.stroke;
+  let kept = cache.stroke;
+  if (!kept) {
+    kept = keptPaint();
+    cache.stroke = kept;
+    const paint = kept.paint;
+    paint.setStyle(STYLE_STROKE);
+    paint.setStrokeCap(stroke.cap === 'round' ? CAP_ROUND : stroke.cap === 'square' ? CAP_SQUARE : CAP_BUTT);
+    paint.setStrokeJoin(stroke.join === 'round' ? JOIN_ROUND : stroke.join === 'bevel' ? JOIN_BEVEL : JOIN_MITER);
+    paint.setStrokeMiter(MITER_LIMIT);
+  }
+  if (kept.size !== c.strokeWidth) {
+    kept.size = c.strokeWidth;
+    kept.paint.setStrokeWidth(c.strokeWidth);
+  }
+  return setFlat(kept, str(c.values, 'stroke.color', stroke.color.value), alpha, blend);
+}
+
+/** The outline, made again only when one of its numbers changes. */
+function outline(c: ShapeContent, cache: LayerCache): SkPath {
+  'worklet';
+  if (cache.path && cache.pathValues === c.values) return cache.path;
+  const s = c.layer.shape;
+  const cornerRadius = num(c.values, 'shape.cornerRadius', s.cornerRadius.value);
+  const points = num(c.values, 'shape.points', s.points.value);
+  const innerRadius = num(c.values, 'shape.innerRadius', s.innerRadius.value);
+  const k = cache.pathKey;
+  cache.pathValues = c.values;
+  if (
+    cache.path && k[0] === c.width && k[1] === c.height && k[2] === cornerRadius && k[3] === points && k[4] === innerRadius
+  ) {
+    return cache.path;
+  }
+  release(cache.path);
+  cache.path = null;
+  const path = shapePath({ kind: s.kind, width: c.width, height: c.height, cornerRadius, points, innerRadius, path: s.path });
+  cache.path = path;
+  cache.pathKey = [c.width, c.height, cornerRadius, points, innerRadius];
+  return path;
 }
 
 /** Alpha and blend mode go on each part, so pass 1 and normal when there is both a fill and a stroke. */
-export function drawShape(canvas: SkCanvas, c: ShapeContent, alpha: number, blend: BlendMode): void {
+export function drawShape(canvas: SkCanvas, c: ShapeContent, cache: LayerCache, alpha: number, blend: BlendMode): void {
   'worklet';
-  const s = c.layer.shape;
-  const path = track(
-    shapePath({
-      kind: s.kind,
-      width: c.width,
-      height: c.height,
-      cornerRadius: num(c.values, 'shape.cornerRadius', s.cornerRadius.value),
-      points: num(c.values, 'shape.points', s.points.value),
-      innerRadius: num(c.values, 'shape.innerRadius', s.innerRadius.value),
-      path: s.path,
-    }),
-  );
-  if (c.hasFill) {
-    const paint = takePaint();
-    fillPaint(c, paint, alpha);
-    paint.setBlendMode(blend);
-    canvas.drawPath(path, paint);
-  }
+  const path = outline(c, cache);
+  if (c.hasFill) canvas.drawPath(path, fillPaint(c, cache, alpha, blend));
   if (!c.hasStroke) return;
-  const stroke = c.layer.stroke;
-  const paint = takePaint();
-  paint.setStyle(STYLE_STROKE);
-  paint.setStrokeWidth(c.strokeWidth);
-  paint.setStrokeCap(stroke.cap === 'round' ? CAP_ROUND : stroke.cap === 'square' ? CAP_SQUARE : CAP_BUTT);
-  paint.setStrokeJoin(stroke.join === 'round' ? JOIN_ROUND : stroke.join === 'bevel' ? JOIN_BEVEL : JOIN_MITER);
-  paint.setStrokeMiter(MITER_LIMIT);
-  paint.setColor(hexColor(str(c.values, 'stroke.color', stroke.color.value), alpha));
-  paint.setBlendMode(blend);
+  const paint = strokePaint(c, cache, alpha, blend);
   if (c.trimStart <= 1e-4 && c.trimEnd >= 1 - 1e-4) {
     canvas.drawPath(path, paint);
     return;

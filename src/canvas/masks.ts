@@ -7,8 +7,11 @@
  * whole layer. A mask's own opacity scales its effect.
  */
 import { Skia } from '@shopify/react-native-skia';
-import type { SkCanvas, SkPaint } from '@shopify/react-native-skia';
+import type { SkCanvas, SkPaint, SkPath } from '@shopify/react-native-skia';
 import type { ResolvedMask } from '@/engine/types';
+import type { Box } from './effects/space';
+import { dropMasks, dropPixels, pixelsOf, sharedRecorder } from './layerCache';
+import type { LayerCache, MaskCache, Pixels } from './layerCache';
 import { maskPath, maskTransform } from './pathUtils';
 import { skColor, takePaint, track } from './shaders/runtime';
 import {
@@ -38,12 +41,24 @@ export function canClip(masks: ResolvedMask[], k: number): boolean {
   return true;
 }
 
-export function clipToMasks(canvas: SkCanvas, masks: ResolvedMask[], width: number, height: number): void {
+/** The masks' outlines, kept while neither they nor the layer's size change. */
+export function maskCache(cache: LayerCache, masks: ResolvedMask[], width: number, height: number): MaskCache {
   'worklet';
-  for (let i = 0; i < masks.length; i++) {
-    const m = masks[i]!;
-    const keepInside = (m.mode !== 'subtract') !== m.inverted;
-    canvas.clipPath(track(maskPath(m, reachOf(m, width, height))), keepInside ? CLIP_INTERSECT : CLIP_DIFFERENCE, true);
+  const last = cache.masking;
+  if (last && last.masks === masks && last.width === width && last.height === height) return last;
+  dropMasks(cache);
+  const paths: SkPath[] = [];
+  for (let i = 0; i < masks.length; i++) paths.push(maskPath(masks[i]!, reachOf(masks[i]!, width, height)));
+  cache.masking = { masks, width, height, paths, k: 0, coverage: null };
+  return cache.masking;
+}
+
+export function clipToMasks(canvas: SkCanvas, m: MaskCache): void {
+  'worklet';
+  for (let i = 0; i < m.masks.length; i++) {
+    const mask = m.masks[i]!;
+    const keepInside = (mask.mode !== 'subtract') !== mask.inverted;
+    canvas.clipPath(m.paths[i]!, keepInside ? CLIP_INTERSECT : CLIP_DIFFERENCE, true);
   }
 }
 
@@ -74,7 +89,7 @@ function stripePaint(mask: ResolvedMask, paint: SkPaint): void {
 }
 
 /** White where the mask is, with its feather, over the current content. */
-function drawMask(canvas: SkCanvas, mask: ResolvedMask, reach: number, paint: SkPaint): void {
+function drawMask(canvas: SkCanvas, mask: ResolvedMask, path: SkPath, reach: number, paint: SkPaint): void {
   'worklet';
   const striped = mask.kind === 'linear' || mask.kind === 'mirror';
   if (striped && mask.feather > 0.01) {
@@ -89,12 +104,13 @@ function drawMask(canvas: SkCanvas, mask: ResolvedMask, reach: number, paint: Sk
   if (mask.feather > 0.01) {
     paint.setImageFilter(track(Skia.ImageFilter.MakeBlur(mask.feather / 2, mask.feather / 2, TILE_DECAL, null)));
   }
-  canvas.drawPath(track(maskPath(mask, reach)), paint);
+  canvas.drawPath(path, paint);
 }
 
 /** Paints the combined coverage of all masks as alpha. Draw it into a layer of its own. */
-export function drawMaskCoverage(canvas: SkCanvas, masks: ResolvedMask[], width: number, height: number): void {
+export function drawMaskCoverage(canvas: SkCanvas, cache: MaskCache): void {
   'worklet';
+  const { masks, width, height } = cache;
   const white = skColor(1, 1, 1, 1);
   if (masks.length === 0 || masks[0]!.mode !== 'add') {
     const full = takePaint();
@@ -103,6 +119,7 @@ export function drawMaskCoverage(canvas: SkCanvas, masks: ResolvedMask[], width:
   }
   for (let i = 0; i < masks.length; i++) {
     const m = masks[i]!;
+    const path = cache.paths[i]!;
     const reach = reachOf(m, width, height);
     const blend = m.mode === 'subtract' ? BM_DST_OUT : m.mode === 'intersect' ? BM_DST_IN : BM_SRC_OVER;
     const paint = takePaint();
@@ -110,7 +127,7 @@ export function drawMaskCoverage(canvas: SkCanvas, masks: ResolvedMask[], width:
     if (!m.inverted && m.mode !== 'intersect') {
       paint.setAlphaf(m.opacity);
       paint.setBlendMode(blend);
-      drawMask(canvas, m, reach, paint);
+      drawMask(canvas, m, path, reach, paint);
       continue;
     }
     // These also change what lies outside the shape, so they need a full layer.
@@ -124,7 +141,28 @@ export function drawMaskCoverage(canvas: SkCanvas, masks: ResolvedMask[], width:
       canvas.drawPaint(full);
       paint.setBlendMode(BM_DST_OUT);
     }
-    drawMask(canvas, m, reach, paint);
+    drawMask(canvas, m, path, reach, paint);
     canvas.restore();
   }
+}
+
+/**
+ * The same coverage as pixels, to be drawn into the content as one rectangle:
+ * feathering takes blurs, and a mask that rests would need them every frame.
+ * null while the masks or the scale change. `box` holds all of the content.
+ */
+export function maskPixels(m: MaskCache, box: Box, k: number): Pixels | null {
+  'worklet';
+  if (m.k !== k) {
+    m.k = k;
+    dropPixels(m.coverage);
+    m.coverage = null;
+    return null;
+  }
+  if (!m.coverage) {
+    const recorder = sharedRecorder();
+    drawMaskCoverage(recorder.beginRecording(), m);
+    m.coverage = pixelsOf(recorder.finishRecordingAsPicture(), box, BM_DST_IN);
+  }
+  return m.coverage;
 }

@@ -6,6 +6,7 @@ import { PaintStyle, StrokeCap, StrokeJoin } from '../../node_modules/@shopify/r
 import { TileMode } from '../../node_modules/@shopify/react-native-skia/src/skia/types/ImageFilter/ImageFilter';
 import { ClipOp } from '../../node_modules/@shopify/react-native-skia/src/skia/types/Canvas';
 import { FilterMode, MipmapMode } from '../../node_modules/@shopify/react-native-skia/src/skia/types/Image/Image';
+import { BlurStyle } from '../../node_modules/@shopify/react-native-skia/src/skia/types/MaskFilter';
 import { AlphaType } from '../../node_modules/@shopify/react-native-skia/src/skia/types/Image/ImageFactory';
 import { TextAlign } from '../../node_modules/@shopify/react-native-skia/src/skia/types/Paragraph/ParagraphStyle';
 
@@ -38,6 +39,7 @@ export function checkEnums() {
   same('JOIN_MITER', C.JOIN_MITER, StrokeJoin.Miter);
   same('JOIN_ROUND', C.JOIN_ROUND, StrokeJoin.Round);
   same('JOIN_BEVEL', C.JOIN_BEVEL, StrokeJoin.Bevel);
+  same('BLUR_NORMAL', C.BLUR_NORMAL, BlurStyle.Normal);
   same('ALPHA_OPAQUE', C.ALPHA_OPAQUE, AlphaType.Opaque);
   same('align left', 0, TextAlign.Left);
   same('align right', 1, TextAlign.Right);

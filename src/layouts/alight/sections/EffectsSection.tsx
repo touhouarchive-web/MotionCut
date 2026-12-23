@@ -1,7 +1,7 @@
+import { useContext, useRef } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
-import { EFFECTS } from '@/engine/effectRegistry';
 import type { Effect, ID } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { Icon, IconButton, tokens, Txt, useTheme } from '@/ui';
@@ -9,8 +9,9 @@ import { Icon, IconButton, tokens, Txt, useTheme } from '@/ui';
 import { Stack } from '../common/parts';
 import { useLayer } from '../common/project';
 import { useRailTarget } from '../Dock/rail';
+import { SectionScroll } from '../Dock/sectionScroll';
 import { useAlightUi } from '../state/alightUi';
-import { EffectParams, effectTarget } from './EffectParams';
+import { effectName, EffectParams, effectTarget } from './EffectParams';
 import type { SectionProps } from './types';
 
 const MOVE = LinearTransition.duration(180);
@@ -23,7 +24,16 @@ export function EffectsSection({ layerId }: SectionProps) {
   const setBrowser = useAlightUi((s) => s.setBrowser);
   const open = layer?.effects.find((e) => e.id === openId) ?? null;
   useRailTarget(open && effectTarget(open));
+  const scrollTo = useContext(SectionScroll);
+  /** The effects that were here before; the one that is added comes into view. */
+  const known = useRef(new Set(layer?.effects.map((e) => e.id)));
   if (!layer) return null;
+  const onCardLayout = (id: ID, y: number) => {
+    if (known.current.has(id)) return;
+    // The card before it folds up in the same moment, which moves this one once more.
+    setTimeout(() => known.current.add(id), 300);
+    scrollTo(y);
+  };
 
   return (
     <Stack gap={tokens.space.sm}>
@@ -42,7 +52,7 @@ export function EffectsSection({ layerId }: SectionProps) {
         </Txt>
       ) : null}
       {layer.effects.map((effect, index) => (
-        <Animated.View key={effect.id} layout={MOVE} entering={FadeIn.duration(150)} exiting={FadeOut.duration(120)}>
+        <Animated.View key={effect.id} onLayout={(e) => onCardLayout(effect.id, e.nativeEvent.layout.y)} layout={MOVE} entering={FadeIn.duration(150)} exiting={FadeOut.duration(120)}>
           <EffectRow
             layerId={layerId}
             effect={effect}
@@ -64,7 +74,7 @@ function EffectRow({ layerId, effect, index, count, open, onToggle }: RowProps) 
   const updateEffect = useProjectStore((s) => s.updateEffect);
   const removeEffect = useProjectStore((s) => s.removeEffect);
   const moveEffect = useProjectStore((s) => s.moveEffect);
-  const def = EFFECTS[effect.type];
+  const name = effectName(effect);
   return (
     <View style={[styles.card, { backgroundColor: theme.raised, borderRadius: theme.radius }]}>
       <View style={styles.head}>
@@ -73,24 +83,27 @@ function EffectRow({ layerId, effect, index, count, open, onToggle }: RowProps) 
           size={20}
           color={effect.enabled ? theme.text : theme.textFaint}
           onPress={() => updateEffect(layerId, effect.id, { enabled: !effect.enabled })}
-          accessibilityLabel={`${effect.enabled ? 'Turn off' : 'Turn on'} ${def.label}`}
+          accessibilityLabel={`${effect.enabled ? 'Turn off' : 'Turn on'} ${name}`}
         />
         <Pressable
           style={styles.name}
           onPress={onToggle}
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
-          accessibilityLabel={`${def.label} settings`}
+          accessibilityLabel={`${name} settings`}
         >
-          <Icon name={def.icon} size={18} color={effect.enabled ? theme.accent : theme.textFaint} />
-          <Txt weight="medium" numberOfLines={1} color={effect.enabled ? theme.text : theme.textFaint} style={styles.shrink}>
-            {def.label}
+          <Txt weight="medium" numberOfLines={2} color={effect.enabled ? theme.text : theme.textFaint} style={styles.shrink}>
+            {name}
           </Txt>
           <Icon name={open ? 'lucide:chevron-up' : 'lucide:chevron-down'} size={18} color={theme.textDim} />
         </Pressable>
-        <IconButton icon="lucide:arrow-up" size={18} disabled={index === 0} onPress={() => moveEffect(layerId, effect.id, index - 1)} accessibilityLabel={`Run ${def.label} earlier`} />
-        <IconButton icon="lucide:arrow-down" size={18} disabled={index === count - 1} onPress={() => moveEffect(layerId, effect.id, index + 1)} accessibilityLabel={`Run ${def.label} later`} />
-        <IconButton icon="lucide:trash-2" size={18} color={theme.danger} onPress={() => removeEffect(layerId, effect.id)} accessibilityLabel={`Delete ${def.label}`} />
+        {count > 1 ? (
+          <>
+            <IconButton icon="lucide:arrow-up" size={18} disabled={index === 0} onPress={() => moveEffect(layerId, effect.id, index - 1)} accessibilityLabel={`Run ${name} earlier`} />
+            <IconButton icon="lucide:arrow-down" size={18} disabled={index === count - 1} onPress={() => moveEffect(layerId, effect.id, index + 1)} accessibilityLabel={`Run ${name} later`} />
+          </>
+        ) : null}
+        <IconButton icon="lucide:trash-2" size={18} color={theme.danger} onPress={() => removeEffect(layerId, effect.id)} accessibilityLabel={`Delete ${name}`} />
       </View>
       {open ? (
         <View style={styles.body}>
@@ -106,7 +119,8 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
   name: { flex: 1, minWidth: 0, minHeight: tokens.hit, flexDirection: 'row', alignItems: 'center', gap: 6 },
   shrink: { flexShrink: 1 },
-  body: { paddingHorizontal: tokens.space.md, paddingBottom: tokens.space.md, gap: tokens.space.sm },
+  // The sliders need every dp they can get.
+  body: { paddingLeft: tokens.space.sm, paddingBottom: tokens.space.md, gap: tokens.space.sm },
   add: { height: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 4 },
   pressed: { opacity: 0.6 },
   note: { paddingTop: tokens.space.sm },

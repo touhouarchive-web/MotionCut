@@ -11,16 +11,17 @@
  * serves UI screenshots and the render harness, never the app on a phone.
  */
 import { Skia } from '@shopify/react-native-skia';
-import type { BlendMode, SkCanvas, SkImage, SkImageFilter, SkPaint, SkShader, SkSurface } from '@shopify/react-native-skia';
-import { getEffect, layerBounds, takePaint, track } from '../shaders/runtime';
-import { BM_SRC_OVER, FILTER_LINEAR, MIPMAP_NONE, TILE_CLAMP, TILE_DECAL } from '../shaders/skConst';
+import type { SkCanvas, SkImage, SkImageFilter, SkPaint, SkShader, SkSurface } from '@shopify/react-native-skia';
+import { getBuilder, getEffect, release, takePaint, track } from '../shaders/runtime';
+import { FILTER_LINEAR, MIPMAP_NONE, TILE_CLAMP, TILE_DECAL } from '../shaders/skConst';
 import { SHADERS } from '../shaders/sksl';
 import { shaderNode } from './graph';
 import type { FilterInput, FilterNode } from './graph';
 import { boxRect, growBox } from './space';
 import type { Box } from './space';
 
-const CHILDREN = ['image', 'aux', 'mask'];
+/** Names for one, two and three inputs. */
+const CHILDREN = [['image'], ['image', 'aux'], ['image', 'aux', 'mask']];
 /** Largest raster surface side in the browser path. */
 const MAX_SIDE = 4096;
 
@@ -43,58 +44,82 @@ function clampedBlur(sigma: number, rect: Box, input: FilterInput): FilterNode {
   return shaderNode('crop', u, 0, [{ op: 'blur', sigma, rect: null, input: extended }]);
 }
 
-/** Graph → native image filter. */
-export function toImageFilter(node: FilterNode): SkImageFilter {
+type Made = { nodes: FilterNode[]; filters: SkImageFilter[] };
+
+function doNothing(made: Made): SkImageFilter {
+  'worklet';
+  const filter = Skia.ImageFilter.MakeOffset(0, 0, null);
+  made.filters.push(filter);
+  return filter;
+}
+
+/** Native filter for a node; notes in `made` what has to be let go of afterwards. */
+function buildFilter(node: FilterNode, made: Made): SkImageFilter {
   'worklet';
   if (node.built) return node.built as SkImageFilter;
   const F = Skia.ImageFilter;
-  let made: SkImageFilter;
+  let filter: SkImageFilter;
   switch (node.op) {
     case 'shader': {
-      const builder = track(Skia.RuntimeShaderBuilder(getEffect(node.key)));
-      for (let i = 0; i * 4 < node.uniforms.length; i++) {
-        builder.setUniform(`u${i}`, node.uniforms.slice(i * 4, i * 4 + 4));
-      }
       const inputs: (SkImageFilter | null)[] = [];
       for (let i = 0; i < node.inputs.length; i++) {
         const input = node.inputs[i];
-        inputs.push(input ? toImageFilter(input) : null);
+        inputs.push(input ? buildFilter(input, made) : null);
       }
-      made = F.MakeRuntimeShaderWithChildren(builder, node.reach, CHILDREN.slice(0, inputs.length), inputs);
+      const builder = getBuilder(node.keys);
+      builder.setUniform('u', node.uniforms);
+      filter = F.MakeRuntimeShaderWithChildren(builder, node.reach, CHILDREN[inputs.length - 1]!, inputs);
+      if (node.bounds) {
+        made.filters.push(filter);
+        filter = F.MakeCrop(boxRect(node.bounds), TILE_DECAL, filter);
+      }
       break;
     }
     case 'blur': {
       if (node.rect && !isAligned(node.rect)) {
         // Skia would clamp to a half-covered row of pixels and smear it.
-        const written = toImageFilter(clampedBlur(node.sigma, node.rect, node.input));
+        const written = buildFilter(clampedBlur(node.sigma, node.rect, node.input), made);
         node.built = written;
+        made.nodes.push(node);
         return written;
       }
-      const input = node.input ? toImageFilter(node.input) : null;
-      made = node.rect
+      const input = node.input ? buildFilter(node.input, made) : null;
+      filter = node.rect
         ? F.MakeBlur(node.sigma, node.sigma, TILE_CLAMP, input, boxRect(node.rect))
         : F.MakeBlur(node.sigma, node.sigma, TILE_DECAL, input);
       break;
     }
     case 'shadow':
-      made = F.MakeDropShadow(
-        node.dx, node.dy, node.sigma, node.sigma, node.color, node.input ? toImageFilter(node.input) : null,
+      filter = F.MakeDropShadow(
+        node.dx, node.dy, node.sigma, node.sigma, node.color, node.input ? buildFilter(node.input, made) : null,
       );
       break;
     case 'blend':
-      made = F.MakeBlend(
+      filter = F.MakeBlend(
         node.mode,
         // The background can't be null here, so the source goes in as a filter that does nothing.
-        node.back ? toImageFilter(node.back) : track(F.MakeOffset(0, 0, null)),
-        node.front ? toImageFilter(node.front) : null,
+        node.back ? buildFilter(node.back, made) : doNothing(made),
+        node.front ? buildFilter(node.front, made) : null,
       );
       break;
     case 'picture':
-      made = F.MakePicture(node.picture, boxRect(node.box));
+      filter = F.MakePicture(node.picture, boxRect(node.box));
       break;
   }
-  node.built = made;
-  return track(made);
+  node.built = filter;
+  made.nodes.push(node);
+  made.filters.push(filter);
+  return filter;
+}
+
+/** Graph → native image filter. The caller owns it; it keeps hold of its parts by itself. */
+export function makeImageFilter(node: FilterNode): SkImageFilter {
+  'worklet';
+  const made: Made = { nodes: [], filters: [] };
+  const root = buildFilter(node, made);
+  for (let i = 0; i < made.nodes.length; i++) made.nodes[i]!.built = undefined;
+  for (let i = 0; i < made.filters.length; i++) if (made.filters[i] !== root) release(made.filters[i]);
+  return root;
 }
 
 /** Region of a layer in the browser path: integer origin and size, raster px. */
@@ -156,7 +181,7 @@ function rasterise(node: FilterNode, source: SkImage, region: Region): SkImage {
     case 'shader': {
       const children: SkShader[] = [];
       for (let i = 0; i < inputs.length; i++) children.push(imageShader(inputs[i]!, region));
-      paint.setShader(track(getEffect(node.key).makeShaderWithChildren(node.uniforms, children)));
+      paint.setShader(track(getEffect(node.keys).makeShaderWithChildren(node.uniforms, children)));
       canvas.drawRect({ x: region.x, y: region.y, width: region.w, height: region.h }, paint);
       break;
     }
@@ -198,40 +223,37 @@ function edgeRoom(node: FilterInput): number {
   return Math.max(node.op === 'blur' && node.rect ? node.sigma * 3 : 0, edgeRoom(node.input));
 }
 
-export type FilterLayer = {
+/** The browser path keeps pictures in the graph's nodes; they end with the frame, a graph may not. */
+function forgetBuilt(node: FilterInput): void {
+  'worklet';
+  if (!node || !node.built) return;
+  node.built = undefined;
+  if (node.op === 'shader') for (let i = 0; i < node.inputs.length; i++) forgetBuilt(node.inputs[i]!);
+  else if (node.op === 'blend') {
+    forgetBuilt(node.back);
+    forgetBuilt(node.front);
+  } else if (node.op !== 'picture') forgetBuilt(node.input);
+}
+
+/** A layer in the browser path whose content will go through a graph. */
+export type RasterLayer = {
   /** Draw the layer's content here. */
   canvas: SkCanvas;
   parent: SkCanvas;
   node: FilterNode;
   paint: SkPaint;
-  surface: SkSurface | null;
+  surface: SkSurface;
   region: Region;
 };
 
 /**
- * Starts a layer whose content will go through `node`. The canvas must be in
- * raster space already, and nothing outside `visible` is worth computing.
- * `content` bounds the drawing (a size hint); `output` bounds the result.
+ * Browser only: starts a layer whose content will go through `node`. The canvas
+ * must be in raster space already, and nothing outside `visible` is worth
+ * computing. `output` bounds the result, `paint` puts it on `canvas`.
  */
-export function openFilter(
-  canvas: SkCanvas,
-  node: FilterNode,
-  content: Box,
-  output: Box,
-  visible: Box | null,
-  alpha: number,
-  blend: BlendMode,
-): FilterLayer {
+export function openRaster(canvas: SkCanvas, node: FilterNode, output: Box, visible: Box | null, paint: SkPaint): RasterLayer {
   'worklet';
-  const paint = takePaint();
-  if (alpha < 1) paint.setAlphaf(alpha);
-  if (blend !== BM_SRC_OVER) paint.setBlendMode(blend);
   const region: Region = { x: 0, y: 0, w: 0, h: 0 };
-  if (!isCanvasKit()) {
-    paint.setImageFilter(toImageFilter(node));
-    canvas.saveLayer(paint, layerBounds(content[0] - 2, content[1] - 2, content[2] + 2, content[3] + 2));
-    return { canvas, parent: canvas, node, paint, surface: null, region };
-  }
   const b = growBox(output, 2 + edgeRoom(node));
   if (visible) {
     // Keep some of what is off screen: blurs still pull it in.
@@ -249,17 +271,13 @@ export function openFilter(
   return { canvas: surface.getCanvas(), parent: canvas, node, paint, surface, region };
 }
 
-export function closeFilter(layer: FilterLayer): void {
+export function closeRaster(layer: RasterLayer): void {
   'worklet';
-  const surface = layer.surface;
-  if (!surface) {
-    layer.canvas.restore();
-    return;
-  }
-  surface.flush();
-  const source = track(surface.makeImageSnapshot());
+  layer.surface.flush();
+  const source = track(layer.surface.makeImageSnapshot());
   const result = rasterise(layer.node, source, layer.region);
   layer.parent.drawImageOptions(result, layer.region.x, layer.region.y, FILTER_LINEAR, MIPMAP_NONE, layer.paint);
+  forgetBuilt(layer.node);
 }
 
 /**
@@ -268,8 +286,8 @@ export function closeFilter(layer: FilterLayer): void {
  */
 export function toShader(node: FilterNode, source: SkShader): SkShader {
   'worklet';
-  if (node.op !== 'shader' || SHADERS[node.key].children !== 1) throw new Error('Not a single shader chain');
+  if (node.op !== 'shader' || SHADERS[node.keys[0]!].children !== 1) throw new Error('Not a single shader chain');
   const input = node.inputs[0];
   const child = input ? toShader(input, source) : source;
-  return track(getEffect(node.key).makeShaderWithChildren(node.uniforms, [child]));
+  return track(getEffect(node.keys).makeShaderWithChildren(node.uniforms, [child]));
 }

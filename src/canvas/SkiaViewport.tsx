@@ -18,13 +18,17 @@
  * - SkPictures hold GPU references, which must be released on the UI thread.
  *   `recordPicture` does that itself instead of waiting for the garbage
  *   collector (see picture.ts).
+ *
+ * While something moves and frames come late, effects are computed at a lower
+ * resolution (previewPace.ts says how low). About a tenth of a second after the
+ * last change the picture is drawn once more at full quality.
  */
 import { Canvas, Group, Picture, Skia } from '@shopify/react-native-skia';
 import type { SkPicture, Transforms3d } from '@shopify/react-native-skia';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { PixelRatio, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { useSharedValue } from 'react-native-reanimated';
+import { useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 
 import { useEditorStore } from '@/engine/useEditorStore';
@@ -32,6 +36,7 @@ import { parseColor } from '@/engine/interpolation';
 import type { ID } from '@/engine/types';
 import { useProjectStore } from '@/engine/useProjectStore';
 import { usePlayback } from '@/media/PlaybackProvider';
+import { mediaLog } from '@/media/playback/log';
 import { useTheme } from '@/ui';
 
 import { drawScene } from './drawScene';
@@ -49,8 +54,122 @@ import { useMapper } from './overlay/useMapper';
 import { makeCtx, useOverlayModel } from './overlay/useOverlayModel';
 import { previewSize, viewMap, type Size } from './overlay/viewportMath';
 import { ZoomButton } from './overlay/ZoomButton';
+import { clearCaches } from './layerCache';
+import {
+  logDraw,
+  logFrame,
+  logLine,
+  newPace,
+  newPaceLog,
+  paceDraws,
+  paceFrame,
+  paceRests,
+  QUALITY,
+  REST_MS,
+  type Pace,
+  type PaceLog,
+} from './previewPace';
+import { runtimeCache } from './shaders/runtime';
 
 const FONT_WAIT_MS = 5000;
+/** The composition is never recorded larger than this many px (1080 x 1944). Larger screens show it scaled up. */
+const MAX_PIXELS = 2.1e6;
+
+/** What the preview's drawing loop knows. Lives on the UI thread. */
+type Watch = {
+  pace: Pace;
+  log: PaceLog;
+  /** Is the loop running? */
+  running: boolean;
+  /** A change is waiting to be drawn. */
+  owes: boolean;
+  zoom: number;
+  zoomedAt: number;
+  width: number;
+  height: number;
+};
+
+function watchOf(watch: SharedValue<Watch | null>): Watch {
+  'worklet';
+  let w = watch.value;
+  if (w === null) {
+    w = { pace: newPace(), log: newPaceLog(), running: false, owes: false, zoom: 1, zoomedAt: -1e9, width: 0, height: 0 };
+    watch.value = w;
+  }
+  return w;
+}
+
+/** The time of this frame of the screen, on the same clock as requestAnimationFrame. */
+function frameTime(): number {
+  'worklet';
+  return (globalThis as unknown as { __frameTimestamp?: number }).__frameTimestamp ?? performance.now();
+}
+
+/**
+ * Follows the frames of the screen for as long as the picture keeps changing:
+ * sets the pace, draws what was put off, and asks for the sharp frame at the end.
+ * Then it stops, so an idle editor does nothing.
+ */
+function startWatching(watch: SharedValue<Watch | null>, redraw: SharedValue<number>, isPlaying: SharedValue<boolean>, fps: SharedValue<number>): void {
+  'worklet';
+  const started = watchOf(watch);
+  if (started.running) return;
+  started.running = true;
+  // No directive of its own: a worklet can't capture itself while it is being created.
+  const loop = (ts: number): void => {
+    const w = watch.value;
+    if (w === null || !w.running) return;
+    const { pace, log } = w;
+    const playing = isPlaying.value;
+    if (!playing) {
+      const line = logLine(log, pace, ts, true, w.width, w.height, runtimeCache().drawn);
+      if (line !== '') scheduleOnRN(mediaLog, 'i', 'canvas', line);
+    }
+    if (!playing && ts - pace.changedAt >= REST_MS && ts - w.zoomedAt >= REST_MS) {
+      w.running = false;
+      w.owes = false;
+      paceRests(pace);
+      redraw.value = redraw.value + 1;
+      return;
+    }
+    if (playing) {
+      logFrame(log, pace, ts, pace.ts < 0 ? 0 : ts - pace.ts);
+      const line = logLine(log, pace, ts, false, w.width, w.height, runtimeCache().drawn);
+      if (line !== '') scheduleOnRN(mediaLog, 'i', 'canvas', line);
+    }
+    // At rest between two touches: the time until the next change says nothing about this phone.
+    if (playing || ts - pace.changedAt < REST_MS) paceFrame(pace, ts, playing && fps.value <= 31);
+    else paceRests(pace);
+    if (w.owes && paceDraws(pace, ts)) redraw.value = redraw.value + 1;
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+function stopWatching(watch: SharedValue<Watch | null>): void {
+  'worklet';
+  if (watch.value !== null) watch.value.running = false;
+  clearCaches();
+}
+
+/** Size to record the composition at, and dp per recorded px at zoom 1. */
+function recordingSize(view: Size, comp: Size, density: number): { width: number; height: number; scale: number } {
+  'worklet';
+  const full = previewSize(view, comp, density);
+  const area = full.width * full.height;
+  if (area <= MAX_PIXELS) return { width: full.width, height: full.height, scale: 1 / density };
+  const f = Math.sqrt(MAX_PIXELS / area);
+  const width = Math.round(full.width * f);
+  return { width, height: Math.round(full.height * f), scale: full.width / width / density };
+}
+
+function sameInputs(slot: PictureSlot | null, inputs: readonly unknown[]): boolean {
+  'worklet';
+  // Quality comes last, and is not one of them.
+  if (slot === null || slot.seen.length !== inputs.length + 2) return false;
+  for (let i = 0; i < inputs.length; i++) if (slot.seen[i] !== inputs[i]) return false;
+  return true;
+}
 
 export type SkiaViewportProps = {
   /** false: just the picture, no touch, gizmo, grid or hint. Default true. */
@@ -107,6 +226,9 @@ export const SkiaViewport = memo(function SkiaViewport({ interactive = true, giz
   const overlaySlot = useSharedValue<PictureSlot | null>(null);
   const backSlot = useSharedValue<PictureSlot | null>(null);
   const placement = useSharedValue<Transforms3d>([{ scale: 1 / density }]);
+  const watch = useSharedValue<Watch | null>(null);
+  const redraw = useSharedValue(0);
+  const fps = useSharedValue(30);
 
   // 1. Live values whose committed version has arrived are dropped, before anything draws.
   useMapper(
@@ -133,13 +255,39 @@ export const SkiaViewport = memo(function SkiaViewport({ interactive = true, giz
         return;
       }
       const at = previewTime(s, compId, time.value);
-      const out = previewSize(view, comp, density);
+      const out = recordingSize(view, comp, density);
       const frameMap = frames.value;
       const imageMap = images.value;
       const live = overrides.value;
+      const w = watchOf(watch);
+      const { pace } = w;
+      const now = frameTime();
+      const zoom = m.workspace.value.zoom;
+      const playing = isPlaying.value;
+      if (fps.value !== s.fps) fps.value = s.fps;
       // The clock ticks at 60 Hz; a 30 fps project has a new picture every other time.
-      const inputs = [at, s, compId, frameMap, imageMap, live, drawTick.value, out.width, out.height, fontMap];
+      const inputs: unknown[] = [at, s, compId, frameMap, imageMap, live, drawTick.value, out.width, out.height, fontMap];
+      const same = sameInputs(sceneSlot.value, inputs);
+      if (!same) pace.changedAt = now;
+      if (zoom !== w.zoom) {
+        w.zoom = zoom;
+        w.zoomedAt = now;
+      }
+      const resting = !playing && now - pace.changedAt >= REST_MS;
+      const keepPixels = now - w.zoomedAt < REST_MS ? 0 : zoom * out.scale * density;
+      inputs.push(resting ? 1 : QUALITY[pace.level]!, keepPixels);
+      if (!resting || keepPixels === 0) startWatching(watch, redraw, isPlaying, fps);
+      if (same && resting === false && sceneSlot.value!.seen[inputs.length - 1] === keepPixels) return;
+      if (!same && !resting && !paceDraws(pace, now)) {
+        w.owes = true;
+        return;
+      }
       if (!inputsChanged(sceneSlot, inputs)) return;
+      w.owes = false;
+      w.width = out.width;
+      w.height = out.height;
+      pace.drawnAt = now;
+      const before = performance.now();
       recordPicture(sceneSlot, scenePicture, (canvas) => {
         drawScene({
           canvas,
@@ -152,12 +300,18 @@ export const SkiaViewport = memo(function SkiaViewport({ interactive = true, giz
           images: imageMap,
           fonts: fontMap,
           overrides: live,
+          quality: inputs[inputs.length - 2] as number,
+          moving: !resting,
+          keepPixels,
         });
       });
+      if (playing) logDraw(w.log, performance.now() - before);
     },
-    [time, scene, activeCompId, frames, images, overrides, drawTick, m.view, m.fonts],
+    [time, scene, activeCompId, frames, images, overrides, drawTick, m.view, m.fonts, m.workspace, isPlaying, redraw],
     [scenePicture],
-    [m, density, time, scene, activeCompId, frames, images, overrides, drawTick, scenePicture, sceneSlot],
+    [
+      m, density, time, scene, activeCompId, frames, images, overrides, drawTick, isPlaying, scenePicture, sceneSlot, watch, redraw, fps,
+    ],
   );
 
   // 3. Where it sits, with what moves along: the checkerboard behind it, grid and margins on top.
@@ -180,7 +334,8 @@ export const SkiaViewport = memo(function SkiaViewport({ interactive = true, giz
       if (inputsChanged(backSlot, [view, at, width, height, seeThrough])) {
         // At zoom 1 the picture's pixels fall exactly on the screen's.
         const snap = (v: number) => Math.round(v * density) / density;
-        placement.value = [{ translateX: snap(map.x) }, { translateY: snap(map.y) }, { scale: at.zoom / density }];
+        const { scale } = recordingSize(view, comp, density);
+        placement.value = [{ translateX: snap(map.x) }, { translateY: snap(map.y) }, { scale: at.zoom * scale }];
         recordPicture(backSlot, backPicture, seeThrough ? (canvas) => drawChecker(canvas, map, comp) : null);
       }
       if (inputsChanged(frameSlot, [view, at, width, height, showGrid, showSafeMargins])) {
@@ -239,12 +394,13 @@ export const SkiaViewport = memo(function SkiaViewport({ interactive = true, giz
 
   useEffect(
     () => () => {
+      scheduleOnUI(stopWatching, watch);
       scheduleOnUI(releaseSlot, sceneSlot);
       scheduleOnUI(releaseSlot, frameSlot);
       scheduleOnUI(releaseSlot, overlaySlot);
       scheduleOnUI(releaseSlot, backSlot);
     },
-    [sceneSlot, frameSlot, overlaySlot, backSlot],
+    [watch, sceneSlot, frameSlot, overlaySlot, backSlot],
   );
 
   const touch = useSharedValue(idleGesture());

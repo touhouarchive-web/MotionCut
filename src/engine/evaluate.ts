@@ -83,9 +83,26 @@ type LayerMemo = {
   size: { asset: MediaAsset | undefined; width: number; height: number; size: Size } | null;
 };
 
+/**
+ * A layer of one composition. `last` is its result of the last frame. While the
+ * time stays within restFrom..restUntil (and the view is the same) that is the
+ * answer again, with only its `localTime` moved on.
+ */
+type Item = {
+  layer: Layer;
+  seen: boolean;
+  from: number;
+  until: number;
+  last: DrawLayer | null;
+  view: Matrix4 | null;
+  assets: Scene['assets'] | null;
+  restFrom: number;
+  restUntil: number;
+};
+
 type CompMemo = {
   /** Layers with something to draw, bottom → top. */
-  items: { layer: Layer; seen: boolean; from: number; until: number }[];
+  items: Item[];
   /** Topmost first. */
   cameras: CameraLayer[];
   /** The view without a camera. */
@@ -263,7 +280,10 @@ function compMemo(comp: SceneComp): CompMemo {
     if (layer.type === 'camera') memo.cameras.unshift(layer);
     const range = comp.ranges[layer.id];
     if (!range || layer.type === 'camera' || layer.type === 'audio' || layer.type === 'null') continue;
-    memo.items.push({ layer, seen: seenByCamera(layer), from: range.start - TIME_EPS, until: range.end - TIME_EPS });
+    memo.items.push({
+      layer, seen: seenByCamera(layer), from: range.start - TIME_EPS, until: range.end - TIME_EPS,
+      last: null, view: null, assets: null, restFrom: 0, restUntil: 0,
+    });
   }
   memos.set(comp, memo);
   return memo;
@@ -616,7 +636,40 @@ function drawLayer(
   };
 }
 
-/** Layers to draw at `time`, bottom → top. Cameras are applied, not returned. */
+/**
+ * Notes how long the result of this frame will hold. Only called for a layer
+ * that gave the same twice, so what moves pays nothing for it.
+ */
+function noteRest(item: Item, comp: SceneComp, localTime: number): void {
+  'worklet';
+  const { layer } = item;
+  const a = layer.animations;
+  item.restFrom = 0;
+  item.restUntil = -1;
+  // Videos and groups have a time of their own inside, and parents move by themselves.
+  if (layer.parentId || layer.type === 'video' || layer.type === 'group' || a.combo !== null) return;
+  let from = a.in === null ? -Infinity : a.in.duration;
+  let until = a.out === null ? Infinity : layer.duration - a.out.duration;
+  const range = comp.ranges[layer.id]!;
+  if (range.start !== layer.start) from = Math.max(from, layer.start - range.start);
+  if (layer.transition) until = Math.min(until, 2 * layer.duration + layer.start - range.end);
+  const memo = layerMemo(layer);
+  const curves: Curves[] = [memo.transform, memo.content];
+  for (let i = 0; i < memo.effects.length; i++) curves.push(memo.effects[i]!.params);
+  for (let i = 0; i < memo.masks.length; i++) curves.push(memo.masks[i]!.shape);
+  for (let i = 0; i < curves.length; i++) {
+    const c = curves[i]!;
+    if (c.keys.length === 0) continue;
+    if (localTime >= c.until) from = Math.max(from, c.until);
+    else if (localTime <= c.from) until = Math.min(until, c.from);
+    else return;
+  }
+  // The edges themselves are left to the full evaluation.
+  item.restFrom = layer.start + from + TIME_EPS;
+  item.restUntil = layer.start + until - TIME_EPS;
+}
+
+/** Layers to draw at `time`, bottom → top. Cameras are applied, not returned. Valid until the next call. */
 export function evaluateScene(scene: Scene, compId: ID, time: number, overrides: LiveOverrides | null): DrawLayer[] {
   'worklet';
   const comp = scene.comps[compId];
@@ -628,7 +681,30 @@ export function evaluateScene(scene: Scene, compId: ID, time: number, overrides:
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     if (!(t >= item.from && t < item.until)) continue;
-    const draw = drawLayer(scene, comp, item.layer, t, item.seen ? cameraSpace : flat, overrides);
+    const { layer, last } = item;
+    const view = item.seen ? cameraSpace : flat;
+    if (
+      last !== null && t > item.restFrom && t < item.restUntil && item.view === view && item.assets === scene.assets &&
+      !(overrides && overrides[layer.id])
+    ) {
+      last.localTime = t - layer.start;
+      out.push(last);
+      continue;
+    }
+    const draw = drawLayer(scene, comp, layer, t, view, overrides);
+    if (
+      last !== null && last.matrix === draw.matrix && last.values === draw.values && last.effects === draw.effects &&
+      last.masks === draw.masks && last.opacity === draw.opacity && draw.transition === null &&
+      isInFront(draw.matrix, draw.width, draw.height) && !(overrides && overrides[layer.id])
+    ) {
+      noteRest(item, comp, draw.localTime);
+    } else {
+      item.restUntil = -1;
+      item.restFrom = 0;
+    }
+    item.last = draw;
+    item.view = view;
+    item.assets = scene.assets;
     if (isInFront(draw.matrix, draw.width, draw.height)) out.push(draw);
   }
   return out;

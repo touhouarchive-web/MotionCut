@@ -31,7 +31,10 @@ export function ParentSection({ layerId }: SectionProps) {
         <Button label={`Unlink from “${layerTitle(parent)}”`} icon="lucide:link-2-off" full onPress={() => pick(null)} />
       ) : null}
       {options.length === 0 ? (
-        <Empty icon="lucide:link-2" text="No other layer can be the parent yet. Add a Null from the + menu to move several layers together." />
+        <Empty
+          icon="lucide:link-2"
+          text={children.length > 0 ? 'All other layers follow this one already.' : 'No other layer can be the parent yet. Add a Null from the + menu to move several layers together.'}
+        />
       ) : (
         <View style={styles.list}>
           <Label>Parent layer</Label>

@@ -190,7 +190,7 @@ const VALUE_SLOP = { top: 7, bottom: 7 };
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', minHeight: tokens.hit },
-  label: { width: 72 },
+  label: { width: 72, paddingRight: 6 },
   value: { width: 52, height: 26, alignItems: 'center', justifyContent: 'center', marginLeft: 2 },
   blocked: { opacity: 0.4 },
   noKeyframe: { width: tokens.space.sm },

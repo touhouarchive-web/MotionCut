@@ -60,3 +60,9 @@ export const useEditorStore = create<EditorStore>()((set) => ({
   copyEasing: (easing) => set({ easingClipboard: JSON.parse(JSON.stringify(easing)) as typeof easing }),
   resetForProject: () => set({ ...perProject }),
 }));
+
+/** Two of the drawing tools work on the selected layer, so they end when it is let go of or deleted. */
+useEditorStore.subscribe((s, before) => {
+  if (s.drawMode !== 'editPath' && s.drawMode !== 'maskPath') return;
+  if (s.selectedLayerIds[0] !== before.selectedLayerIds[0]) useEditorStore.setState({ drawMode: null });
+});

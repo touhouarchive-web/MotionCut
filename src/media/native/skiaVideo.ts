@@ -14,6 +14,8 @@ import { runOnRuntimeAsync } from 'react-native-worklets';
 
 import { fileIndex } from '../export/files/videoIndex';
 import { openRange } from '../export/render/plan';
+import { errorText, mediaLog } from '../playback/log';
+import { readEncoderConfigs, type EncoderConfig } from './encoderConfigs';
 import { toPath } from './paths';
 import { mediaRuntime } from './runtimes';
 
@@ -115,14 +117,7 @@ export function createEncoder(
   return api.createVideoEncoder(options, composition);
 }
 
-export type EncoderConfig = {
-  encoderName: string;
-  hardwareAccelerated: boolean;
-  width: number;
-  height: number;
-  frameRate: number;
-  bitRate: number;
-};
+export type { EncoderConfig } from './encoderConfigs';
 
 /** Closest configurations this phone's encoders accept, best first. */
 export function encoderConfigs(
@@ -131,9 +126,14 @@ export function encoderConfigs(
   frameRate: number,
   bitRate: number,
 ): EncoderConfig[] {
+  const asked = `encoders for ${width}x${height}@${frameRate}`;
   try {
-    return skiaVideo?.getValidEncoderConfigurations(width, height, frameRate, bitRate) ?? [];
-  } catch {
+    const configs = readEncoderConfigs(skiaVideo?.getValidEncoderConfigurations(width, height, frameRate, bitRate));
+    const answer = configs.map((c) => `${c.encoderName} ${c.hardwareAccelerated ? 'hw' : 'sw'} ${c.width}x${c.height}@${c.frameRate}`);
+    mediaLog('i', 'encoder', `${asked}: ${answer.join(', ') || 'none'}`);
+    return configs;
+  } catch (e) {
+    mediaLog('e', 'encoder', `${asked}: ${errorText(e)}`);
     return [];
   }
 }

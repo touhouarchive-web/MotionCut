@@ -135,7 +135,7 @@ export function boxesMeet(a: Box, b: Box): boolean {
   return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 }
 
-/** Plain rect. Not for `saveLayer` bounds: see `layerBounds` in shaders/runtime.ts. */
+/** Plain rect. Not for `saveLayer` bounds: see `layerBounds` in drawScene.ts. */
 export function boxRect(b: Box): { x: number; y: number; width: number; height: number } {
   'worklet';
   return { x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] };

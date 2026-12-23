@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type LayoutChangeEvent, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 
 import { SkiaViewport } from '@/canvas/SkiaViewport';
 import { useEditorStore } from '@/engine/useEditorStore';
@@ -134,12 +135,23 @@ function usePanelsFollowSelection(): void {
     if (count > 0 && ui.menu !== null) useCapCutUi.setState({ menu: null });
   }, [id, type, count]);
 
+  // A panel or menu that opens ends the drawing, or its bar would stay on the canvas behind everything else.
+  const { panel, menu } = useCapCutUi(useShallow((s) => ({ panel: s.panel, menu: s.menu })));
+  useEffect(() => {
+    if (panel !== null || menu !== null) useEditorStore.getState().setDrawMode(null);
+  }, [panel, menu]);
+
   // Drawing a mask on the canvas closes the mask panel; it comes back when the drawing is done.
   const drawMode = useEditorStore((s) => s.drawMode);
-  const before = useRef(drawMode);
+  const masking = useRef<ID | null>(null);
   useEffect(() => {
-    if (before.current === 'maskPath' && drawMode === null && getLayer(id)) useCapCutUi.getState().openPanel('mask');
-    before.current = drawMode;
+    if (drawMode === 'maskPath') {
+      masking.current = id;
+      return;
+    }
+    const ui = useCapCutUi.getState();
+    if (masking.current !== null && masking.current === id && ui.panel === null) ui.openPanel('mask');
+    masking.current = null;
   }, [drawMode, id]);
 }
 
